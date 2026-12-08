@@ -84,4 +84,28 @@ Copy [`relays.example.json`](relays.example.json) → `relays.json` (`chmod 600`
 - **Alfa AWUS1900 on Apple Silicon:** [eminogrande/alfa-awus1900-apple-silicon](https://github.com/eminogrande/alfa-awus1900-apple-silicon) — auto-detected and bridged over QEMU UDP (`127.0.0.1:4546`), with clean SOCKS5 handoff on ON/OFF.
 - **Android USB Tethering on macOS:** `brew install stlk0/tap/rndis-tether && sudo rndis-tether install && rndis-tether config prefer-phone no && rndis-tether config tx-batch 1`.
 
+### Phone tethering troubleshooting
+
+**Android shows USB tethering ON but SpeedbondBar stays on “connecting”:**
+
+1. Click **🔧 More ▸ 🤖 Repair Android USB**. This restarts the driver and DHCP, uses your existing ADB authorization when available, and restores RNDIS if Samsung silently switched back to MTP mode.
+2. Or run the equivalent commands manually:
+   ```bash
+   adb shell svc usb setScreenUnlockedFunctions rndis
+   adb shell svc usb setFunctions rndis  # ADB may disconnect here; this is expected
+   rndis-tether disconnect
+   rndis-tether connect
+   rndis-tether status
+   ```
+   Android USB debugging must already be authorized. Without ADB, toggle USB tethering OFF → ON on the phone.
+
+**iPhone repeatedly appears and disappears:** check for physical USB failures:
+
+```bash
+log show --last 10m --style compact --predicate \
+  'eventMessage CONTAINS[c] "iPhone" AND eventMessage CONTAINS[c] "hardware connection lost"'
+```
+
+Repeated `hardware connection lost` messages mean a cable, connector, port, or hub problem—not a Speedbond routing problem. Use a direct Mac port where possible; otherwise try a powered hub, another hub port, and a known-good data cable. Keep Personal Hotspot enabled.
+
 </details>

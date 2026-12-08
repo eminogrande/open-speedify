@@ -218,12 +218,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             let existing = Dictionary(uniqueKeysWithValues: st.links.map { ($0.name, $0) })
 
-            // 2. Auto-connect Android USB tether if plugged in without feth50 IP
+            // 2. Auto-connect Android USB tether if plugged in without feth50 IP.
+            // A plain connect cannot recover a stalled DHCP lease after USB/network changes.
             let hasAndroidUSB = self.runShell("ioreg -p IOUSB -w0 2>/dev/null | grep -qiE 'SAMSUNG_Android|Android'").code == 0
             if hasAndroidUSB && self.runShell("ipconfig getifaddr feth50").out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if Date().timeIntervalSince(self.lastPhoneHeal) > 25 {
                     self.lastPhoneHeal = Date()
-                    _ = self.runShell("rndis-tether connect 2>/dev/null || true")
+                    // Samsung can silently fall back to MTP even when USB tethering shows ON.
+                    // With user-authorized ADB, restore RNDIS as the persistent unlocked mode.
+                    if self.runShell("command -v adb >/dev/null && adb get-state >/dev/null 2>&1").code == 0,
+                       !self.runShell("adb shell getprop sys.usb.config 2>/dev/null").out.contains("rndis") {
+                        _ = self.runShell("adb shell svc usb setScreenUnlockedFunctions rndis >/dev/null 2>&1 || true")
+                        _ = self.runShell("adb shell svc usb setFunctions rndis >/dev/null 2>&1 || true")
+                        Thread.sleep(forTimeInterval: 2.0)
+                    }
+                    _ = self.runShell("rndis-tether disconnect >/dev/null 2>&1 || true; sleep 0.3; rndis-tether connect >/dev/null 2>&1 || true")
                 }
             }
 
@@ -688,16 +697,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         busyText = "Repairing Android…"
         render()
         DispatchQueue.global(qos: .userInitiated).async {
-            let cmd = "/opt/homebrew/bin/rndis-tether install && /opt/homebrew/bin/rndis-tether config prefer-phone no && /opt/homebrew/bin/rndis-tether config tx-batch 1 && /opt/homebrew/bin/rndis-tether connect"
+            let cmd = "rndis-tether install && rndis-tether config prefer-phone no && rndis-tether config tx-batch 1"
             let res = self.runAdminShell(cmd)
             if res.code == 0 {
-                Thread.sleep(forTimeInterval: 2.0)
-                self.postControlSync("/links/add?spec=feth50")
-            }
-            DispatchQueue.main.async {
-                self.busyText = nil
-                self.setNote(res.code == 0 ? "🤖 Android USB ready" : "Enable USB Tethering on Android first")
-                self.poll()
+                // Run ADB as the logged-in user, not root, so the existing authorization is reused.
+                if self.runShell("command -v adb >/dev/null && adb get-state >/dev/null 2>&1").code == 0 {
+                    _ = self.runShell("adb shell svc usb setScreenUnlockedFunctions rndis >/dev/null 2>&1 || true")
+                    _ = self.runShell("adb shell svc usb setFunctions rndis >/dev/null 2>&1 || true")
+                }
+                _ = self.runShell("rndis-tether disconnect >/dev/null 2>&1 || true; sleep 0.5; rndis-tether connect >/dev/null 2>&1 || true")
+                Thread.sleep(forTimeInterval: 5.0)
+                let ready = !self.runShell("ipconfig getifaddr feth50").out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if ready {
+                    self.postControlSync("/links/add?spec=feth50")
+                }
+                DispatchQueue.main.async {
+                    self.busyText = nil
+                    self.setNote(ready ? "🤖 Android USB ready" : "Enable USB Tethering on Android, then retry")
+                    self.poll()
+                }
+            } else {
+                DispatchQueue.main.async {
+                    self.busyText = nil
+                    self.setNote("Android repair cancelled")
+                    self.poll()
+                }
             }
         }
     }

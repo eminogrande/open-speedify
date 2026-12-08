@@ -106,12 +106,9 @@ func bindToInterface(fd uintptr, name string) error {
 func configureRelayHost(ip net.IP, interfaceName string) (func(), error) {
 	// Look up the interface's current default gateway (not ip) so a stale host route
 	// from a previous Wi-Fi network or subnet can never shadow the new gateway.
-	out, err := exec.Command("route", "-n", "get", "-ifscope", interfaceName, "default").CombinedOutput()
-	if err != nil {
-		out, err = exec.Command("route", "-n", "get", "-ifscope", interfaceName, ip.String()).CombinedOutput()
-		if err != nil {
-			return nil, fmt.Errorf("find gateway for %s: %w: %s", interfaceName, err, out)
-		}
+	out, routeErr := exec.Command("route", "-n", "get", "-ifscope", interfaceName, "default").CombinedOutput()
+	if routeErr != nil {
+		out, routeErr = exec.Command("route", "-n", "get", "-ifscope", interfaceName, ip.String()).CombinedOutput()
 	}
 	var gateway string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -120,7 +117,17 @@ func configureRelayHost(ip net.IP, interfaceName string) (func(), error) {
 			gateway = strings.TrimSpace(strings.TrimPrefix(line, "gateway:"))
 		}
 	}
+	// macOS can hide scoped default routes on secondary/tethered interfaces.
+	// DHCP still knows the phone's gateway, so use it instead of failing forever.
 	if gateway == "" {
+		if summary, err := exec.Command("ipconfig", "getsummary", interfaceName).Output(); err == nil {
+			gateway = dhcpSummaryGateway(string(summary))
+		}
+	}
+	if gateway == "" {
+		if routeErr != nil {
+			return nil, fmt.Errorf("find gateway for %s: %w: %s", interfaceName, routeErr, out)
+		}
 		return nil, fmt.Errorf("no gateway for relay on %s", interfaceName)
 	}
 	if strings.HasPrefix(gateway, "index:") {
@@ -137,6 +144,20 @@ func configureRelayHost(ip net.IP, interfaceName string) (func(), error) {
 	return func() {
 		exec.Command("route", "-n", "delete", "-host", "-ifscope", interfaceName, ip.String(), gateway).Run()
 	}, nil
+}
+
+func dhcpSummaryGateway(summary string) string {
+	for _, line := range strings.Split(summary, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "Router : ") {
+			continue
+		}
+		gateway := strings.TrimSpace(strings.TrimPrefix(line, "Router : "))
+		if ip := net.ParseIP(gateway); ip != nil && ip.To4() != nil {
+			return gateway
+		}
+	}
+	return ""
 }
 
 func configureClient(name string, ip net.IP) (func(), error) {

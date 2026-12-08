@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here. Dates use ISO format.
 
+## [0.5.2] - 2026-12-08
+
+### Fixed
+
+- **Android stuck on “connecting” after USB/network changes (`SpeedbondBar.swift`):** Autopilot now restarts the RNDIS connection to request fresh DHCP instead of repeatedly issuing a no-op `connect`. If user-authorized ADB detects that Samsung silently returned to MTP mode, it restores RNDIS as the persistent screen-unlocked USB mode before reconnecting.
+- **Reliable manual Android repair (`SpeedbondBar.swift`):** `🤖 Repair Android USB` now works on both Homebrew installation paths, runs ADB as the logged-in user rather than root, forces a clean RNDIS/DHCP reconnect, and reports success only after `feth50` receives an IPv4 address.
+- **Missing phone gateway routes (`tun_darwin.go`):** Relay host-route setup now falls back to the interface's DHCP `Router` value when macOS hides a secondary phone interface's scoped default route. This fixes persistent `no gateway for relay on en9/feth50` failures while preserving per-interface routing.
+
+### Documentation
+
+- Added Android RNDIS/MTP recovery commands and iPhone USB `hardware connection lost` diagnostics to `README.md`. Repeated iPhone hardware disconnects require a cable, port, or hub fix; software cannot stabilize a physically dropping USB link.
+
+### Verified
+
+- `go test -count=1 -race ./...` passes, including DHCP summary gateway parsing coverage.
+- Live macOS recovery restored Mac Wi-Fi + iPhone USB + Samsung Android USB to `3/3 UP`; Android was recovered from `mtp,conn_gadget,adb` to `rndis,adb` using the documented ADB flow. iPhone USB remained physically prone to hub disconnects.
+
 ## [0.5.1] - 2026-11-26
 
 ### Added
