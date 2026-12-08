@@ -57,6 +57,9 @@ No app rebuild needed — `SpeedbondBar` reads `relays.json` live every 1.5s.
 <summary>CLI commands, manual VPS setup & optional hardware (Alfa / Android USB)</summary>
 
 ### CLI & TUI
+
+The Mac app is optional. `./start-bond.sh` starts bonding directly from Terminal, and `./speedbond-tui.py` provides the full live terminal monitor/controller.
+
 ```bash
 ./speedbond pick                                         # Test all servers in relays.json
 ./start-bond.sh                                          # Start bonding from terminal

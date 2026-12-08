@@ -19,7 +19,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
   <key>CFBundleExecutable</key><string>SpeedbondBar</string>
   <key>CFBundleIdentifier</key><string>dev.open-speedify.SpeedbondBar</string>
   <key>CFBundleName</key><string>SpeedbondBar</string>
-  <key>CFBundleVersion</key><string>1.2</string>
+  <key>CFBundleShortVersionString</key><string>0.5.2</string>
+  <key>CFBundleVersion</key><string>0.5.2</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>
