@@ -47,11 +47,14 @@ Mac / Pi client
 - **Remote relay / VPS:** the relay is the remote packet-reassembly point and stable public IP. It terminates the encrypted links, forwards traffic to the internet, and sends return traffic back over the healthy links.
 - **Why a local router is insufficient:** Wi-Fi and each phone normally have different public source IPs. Internet servers cannot reassemble one connection arriving from several unrelated IPs, so true packet bonding needs a cooperative remote endpoint.
 
-### Fastest Only (No Fallback)
+### Connection modes
 
-`🔧 More ▸ ⚡ Fastest Only (No Fallback)` keeps exactly one tunnel link active: the lowest effective-RTT healthy link. It pauses every other link and deliberately does **not** switch when that selected link fails. Turn the mode off to resume all links.
+`🔧 More` exposes two explicit, switchable modes:
 
-This mode disables bundling and automatic failover, but it still uses the relay/VPS and still gives the selected connection one stable VPN exit IP. For ordinary direct internet using only the fastest local WAN and no VPS, turn Open Speedify off and use normal macOS routing or a multi-WAN router.
+- **🚀 Bond All + Failsafe:** every managed link may carry traffic. The scheduler bundles across healthy links, removes failed links from the pool, continues through the remaining links, and reconnects failed links independently.
+- **⚡ Fastest Only (No Fallback):** keeps exactly one tunnel link active: the lowest effective-RTT healthy link. It pauses every other link and deliberately does **not** switch when that selected link fails. Switching back to Bond All + Failsafe resumes only the links paused by Fastest Only.
+
+Fastest Only disables bundling and automatic failover, but it still uses the relay/VPS and still gives the selected connection one stable VPN exit IP. For ordinary direct internet using only the fastest local WAN and no VPS, turn Open Speedify off and use normal macOS routing or a multi-WAN router.
 
 ## 🌍 Add More Servers (Human or AI Agent)
 

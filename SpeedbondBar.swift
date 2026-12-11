@@ -484,9 +484,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let info = NSMenuItem(title: "🌐 \(st.tunnel) (\(st.tunnel_ip)) · \(st.server)", action: nil, keyEquivalent: "")
             info.isEnabled = false
             more.addItem(info)
+            let bondModeItem = NSMenuItem(title: "🚀 Bond All + Failsafe",
+                                          action: #selector(setConnectionMode(_:)), keyEquivalent: "")
+            bondModeItem.target = self
+            bondModeItem.representedObject = "bond"
+            bondModeItem.state = fastestOnly ? .off : .on
+            more.addItem(bondModeItem)
+
             let fastestItem = NSMenuItem(title: "⚡ Fastest Only (No Fallback)",
-                                         action: #selector(toggleFastestOnly(_:)), keyEquivalent: "")
+                                         action: #selector(setConnectionMode(_:)), keyEquivalent: "")
             fastestItem.target = self
+            fastestItem.representedObject = "fastest"
             fastestItem.state = fastestOnly ? .on : .off
             more.addItem(fastestItem)
             if fastestOnly {
@@ -769,12 +777,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func toggleFastestOnly(_ sender: NSMenuItem) {
-        let enable = !fastestOnly
-        fastestOnly = enable
+    @objc private func setConnectionMode(_ sender: NSMenuItem) {
+        guard let mode = sender.representedObject as? String else { return }
+        let enableFastest = mode == "fastest"
+        if enableFastest == fastestOnly { return }
+        fastestOnly = enableFastest
 
-        if enable {
-            setNote("Fastest only ON · no fallback")
+        if enableFastest {
+            setNote("Fastest only · no fallback")
             render()
             guard let st = currentStatus else { return }
             DispatchQueue.global(qos: .userInitiated).async {
@@ -787,7 +797,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let names = fastestPausedLinks
         fastestLinkName = nil
         fastestPausedLinks = []
-        setNote("Fastest only OFF · links resumed")
+        setNote("Bond all · failsafe enabled")
         render()
         DispatchQueue.global(qos: .userInitiated).async {
             for name in names {

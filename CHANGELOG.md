@@ -6,7 +6,7 @@ All notable changes to this project are documented here. Dates use ISO format.
 
 ### Added
 
-- **Fastest Only (No Fallback) mode (`SpeedbondBar.swift`):** `🔧 More ▸ ⚡ Fastest Only (No Fallback)` selects the healthy link with the lowest loss-adjusted RTT, pauses every other link, and deliberately refuses automatic fallback if the selected link fails. Selection persists across polling, uses a 20% improvement threshold to avoid flapping, resumes only links paused by the mode when disabled, and resets selection after Turn OFF. The mode still uses the remote relay and does not become direct internet routing.
+- **Switchable connection modes (`SpeedbondBar.swift`):** `🔧 More` now exposes explicit `🚀 Bond All + Failsafe` and `⚡ Fastest Only (No Fallback)` choices. Bond All keeps every managed link available for bundling and failover. Fastest Only selects the healthy link with the lowest loss-adjusted RTT, pauses every other link, and deliberately refuses automatic fallback if the selected link fails. Switching back resumes only links paused by Fastest Only. Selection persists across polling, uses a 20% improvement threshold to avoid flapping, and resets after Turn OFF. Both modes still use the remote relay and do not become direct internet routing.
 
 ### Documentation
 
