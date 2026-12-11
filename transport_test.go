@@ -224,6 +224,81 @@ func TestRelaySharedSessionReassemblyAndBridge(t *testing.T) {
 	}
 }
 
+func TestRelayLinkModeControl(t *testing.T) {
+	dir := t.TempDir()
+	if err := generateCert(dir+"/relay.crt", dir+"/relay.key"); err != nil {
+		t.Fatal(err)
+	}
+	tlsConfig, err := relayTLS(dir+"/relay.crt", dir+"/relay.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := tls.LoadX509KeyPair(dir+"/relay.crt", dir+"/relay.key")
+	pin := fmt.Sprintf("%x", sha256.Sum256(cert.Certificate[0]))
+	clientTLSConfig, err := clientTLS(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	listener, err := quic.Listen(udp, tlsConfig, quicConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	server := newRelayServer(tokenHash("link-mode-control-secret"), nil, 0, func([]byte) error { return nil })
+	go func() {
+		for {
+			conn, err := listener.Accept(ctx)
+			if err != nil {
+				return
+			}
+			go server.handleConn(ctx, conn)
+		}
+	}()
+
+	session, _ := newSession()
+	remote := listener.Addr().(*net.UDPAddr)
+	links := make([]*bondLink, 0, 2)
+	for id := byte(0); id < 2; id++ {
+		link, _, err := dialClientLinkSpec(ctx, remote, clientTLSConfig, "link-mode-control-secret", session, id, linkSpec{Name: "lo0", Interface: "lo0"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer link.close(0, "test complete")
+		links = append(links, link)
+	}
+
+	server.mu.Lock()
+	relay := server.sessions[session]
+	server.mu.Unlock()
+	if relay == nil {
+		t.Fatal("relay session not found")
+	}
+	waitFor(t, func() bool { return relay.pool.activeCount() == 2 })
+
+	if err := sendLinkMode(ctx, links[1].conn, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return relay.pool.activeCount() == 1 })
+	for _, snap := range relay.pool.snapshot() {
+		if snap.ID == 1 && !snap.Standby {
+			t.Fatal("expected relay link 1 in standby")
+		}
+	}
+
+	if err := sendLinkMode(ctx, links[1].conn, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return relay.pool.activeCount() == 2 })
+}
+
 func TestSmoothWeightedRoundRobin(t *testing.T) {
 	p := newLinkPool()
 	a := &bondLink{id: 0, name: "fast"}
@@ -241,6 +316,45 @@ func TestSmoothWeightedRoundRobin(t *testing.T) {
 	p.mu.Unlock()
 	if counts[0] != 30 || counts[1] != 10 {
 		t.Fatalf("unexpected weighted distribution: %v", counts)
+	}
+}
+
+func TestStandbyLinkExcludedFromScheduling(t *testing.T) {
+	p := newLinkPool()
+	active := &bondLink{id: 0, name: "active", txCh: make(chan []byte, 64)}
+	standby := &bondLink{id: 1, name: "standby", txCh: make(chan []byte, 64)}
+	if err := p.add(active); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.add(standby); err != nil {
+		t.Fatal(err)
+	}
+	p.setEnabled(standby.id, false)
+
+	for i := 0; i < 20; i++ {
+		if err := p.send(ipv4TestPacket(net.IPv4(10, 77, 0, 2), uint64(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(active.txCh) != 20 || len(standby.txCh) != 0 {
+		t.Fatalf("standby link received traffic: active=%d standby=%d", len(active.txCh), len(standby.txCh))
+	}
+	if p.activeCount() != 1 {
+		t.Fatalf("expected one active link, got %d", p.activeCount())
+	}
+	for _, snap := range p.snapshot() {
+		if snap.ID == standby.id && !snap.Standby {
+			t.Fatal("expected standby snapshot")
+		}
+	}
+
+	p.setEnabled(active.id, false)
+	p.setEnabled(standby.id, true)
+	if err := p.send(ipv4TestPacket(net.IPv4(10, 77, 0, 2), 99)); err != nil {
+		t.Fatal(err)
+	}
+	if len(standby.txCh) != 1 {
+		t.Fatalf("expected activated standby to receive traffic, got %d", len(standby.txCh))
 	}
 }
 

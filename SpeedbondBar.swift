@@ -18,6 +18,7 @@ struct LinkStatus: Decodable {
     let endpoint: String?
     let state: String
     let paused: Bool
+    let standby: Bool?
     let last_error: String?
     let weight: Int
     let weight_pct: Double
@@ -89,10 +90,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastAlfaHeal: Date = .distantPast
     private var lastPhoneHeal: Date = .distantPast
 
-    // Strict fastest-only mode: keep exactly one link active and never fail over.
+    // Fastest-only mode keeps standby links connected and measured, but schedules
+    // tunnel packets on exactly one active link. It switches automatically.
     private let fastestOnlyKey = "speedbond.fastestOnly"
     private let fastestLinkKey = "speedbond.fastestLink"
-    private let fastestPausedKey = "speedbond.fastestPausedLinks"
+    private let fastestRecheckInterval = 15.0
+    private var lastFastestCheck: Date = .distantPast
     private var fastestOnly: Bool {
         get { UserDefaults.standard.bool(forKey: fastestOnlyKey) }
         set { UserDefaults.standard.set(newValue, forKey: fastestOnlyKey) }
@@ -100,10 +103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var fastestLinkName: String? {
         get { UserDefaults.standard.string(forKey: fastestLinkKey) }
         set { UserDefaults.standard.set(newValue, forKey: fastestLinkKey) }
-    }
-    private var fastestPausedLinks: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: fastestPausedKey) ?? []) }
-        set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: fastestPausedKey) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -270,7 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             // Prune unplugged physical USB interfaces that disappeared and are DOWN
             for link in st.links where link.interface != nil && link.name != "en0" {
-                if !link.paused && link.state != "UP" && !liveIfaces.contains(link.name) {
+                if !link.paused && link.state != "UP" && link.state != "STANDBY" && !liveIfaces.contains(link.name) {
                     let exists = self.runShell("ifconfig \(link.name) >/dev/null 2>&1").code == 0
                     if !exists {
                         self.postControlSync("/links/remove?name=\(link.name)")
@@ -295,7 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             }
                         }
                     }
-                } else if alfaLink!.state != "UP" && !alfaLink!.paused {
+                } else if alfaLink!.state != "UP" && alfaLink!.state != "STANDBY" && !alfaLink!.paused {
                     if Date().timeIntervalSince(self.lastAlfaHeal) > 20 {
                         self.lastAlfaHeal = Date()
                         _ = self.runShell("\(self.baseDir)/start-bond.sh --setup-alfa --force")
@@ -305,7 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.postControlSync("/links/remove?name=alfa")
             }
 
-            self.applyFastestOnly(status: st)
+            self.applyConnectionMode(status: st)
         }
     }
 
@@ -314,41 +313,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return rtt * (1.0 + max(link.loss_pct, 0.0) / 15.0)
     }
 
-    private func applyFastestOnly(status st: ClientStatus) {
-        guard fastestOnly else { return }
-
-        var selectedName: String
-        if let currentName = fastestLinkName {
-            // Strict mode: a missing, paused, or failed selected link never triggers fallback.
-            // Every other link is still paused below, so the tunnel stays down instead.
-            selectedName = currentName
-
-            // Re-select only while the current link is healthy and another is materially better.
-            if let current = st.links.first(where: { $0.name == currentName }),
-               current.state == "UP", !current.paused,
-               let best = st.links
-                .filter({ $0.state == "UP" && !$0.paused && $0.rtt_ms > 0 })
-                .min(by: { fastestScore($0) < fastestScore($1) }),
-               best.name != currentName,
-               fastestScore(best) < fastestScore(current) * 0.8 {
-                selectedName = best.name
-                fastestLinkName = best.name
+    private func applyConnectionMode(status st: ClientStatus) {
+        if !fastestOnly {
+            // Restore every connected standby link when returning to Bond All + Failsafe.
+            for link in st.links where link.standby == true {
+                self.setStandby(link.name, standby: false)
             }
-        } else {
-            guard let best = st.links
-                .filter({ $0.state == "UP" && !$0.paused && $0.rtt_ms > 0 })
-                .min(by: { fastestScore($0) < fastestScore($1) }) else { return }
-            fastestLinkName = best.name
-            selectedName = best.name
+            return
         }
 
-        var paused = fastestPausedLinks
-        for link in st.links where link.name != selectedName && !link.paused {
-            let name = link.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? link.name
-            self.postControlSync("/links/pause?name=\(name)")
-            paused.insert(link.name)
+        let healthy = st.links.filter {
+            ($0.state == "UP" || $0.state == "STANDBY") && !$0.paused && $0.rtt_ms > 0
         }
-        fastestPausedLinks = paused
+        guard !healthy.isEmpty else { return }
+
+        let now = Date()
+        let current = st.links.first(where: { $0.name == fastestLinkName })
+        let mustSwitch = current == nil || current!.state != "UP" || current!.paused ||
+            now.timeIntervalSince(lastFastestCheck) >= fastestRecheckInterval
+        if mustSwitch {
+            guard let best = healthy.min(by: { fastestScore($0) < fastestScore($1) }) else { return }
+            fastestLinkName = best.name
+            lastFastestCheck = now
+        }
+        guard let selectedName = fastestLinkName else { return }
+
+        // Standby links remain connected and measured, but neither endpoint schedules packets on them.
+        for link in st.links where !link.paused {
+            let desiredStandby = link.name != selectedName
+            if (link.standby == true) != desiredStandby {
+                self.setStandby(link.name, standby: desiredStandby)
+            }
+        }
+    }
+
+    private func setStandby(_ linkName: String, standby: Bool) {
+        let name = linkName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? linkName
+        self.postControlSync("/links/standby?name=\(name)&value=\(standby)")
     }
 
     // MARK: - Minimal Emoji-First UI
@@ -399,6 +400,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         ? String(format: " · ↓%.1fM", link.rx_mbps)
                         : ""
                     addLabel("   🟢 \(label) · \(q)\(spd)")
+                } else if link.standby == true {
+                    addLabel("   💤 \(label) · standby", dim: true)
                 } else if link.paused {
                     addLabel("   ⏸ \(label) · paused", dim: true)
                 } else {
@@ -491,7 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bondModeItem.state = fastestOnly ? .off : .on
             more.addItem(bondModeItem)
 
-            let fastestItem = NSMenuItem(title: "⚡ Fastest Only (No Fallback)",
+            let fastestItem = NSMenuItem(title: "⚡ Fastest Only (Auto Switch)",
                                          action: #selector(setConnectionMode(_:)), keyEquivalent: "")
             fastestItem.target = self
             fastestItem.representedObject = "fastest"
@@ -611,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.lastNote = nil
                     // The client and its managed links are gone; select afresh on next start.
                     self.fastestLinkName = nil
-                    self.fastestPausedLinks = []
+                    self.lastFastestCheck = .distantPast
                     self.poll()
                 }
             }
@@ -784,26 +787,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fastestOnly = enableFastest
 
         if enableFastest {
-            setNote("Fastest only · no fallback")
-            render()
-            guard let st = currentStatus else { return }
-            DispatchQueue.global(qos: .userInitiated).async {
-                self.applyFastestOnly(status: st)
-                DispatchQueue.main.async { self.poll() }
-            }
-            return
+            setNote("Fastest only · automatic switching")
+        } else {
+            fastestLinkName = nil
+            lastFastestCheck = .distantPast
+            setNote("Bond all · failsafe enabled")
         }
-
-        let names = fastestPausedLinks
-        fastestLinkName = nil
-        fastestPausedLinks = []
-        setNote("Bond all · failsafe enabled")
         render()
+        guard let st = currentStatus else { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            for name in names {
-                let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
-                self.postControlSync("/links/resume?name=\(encoded)")
-            }
+            self.applyConnectionMode(status: st)
             DispatchQueue.main.async { self.poll() }
         }
     }

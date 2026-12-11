@@ -52,9 +52,11 @@ Mac / Pi client
 `🔧 More` exposes two explicit, switchable modes:
 
 - **🚀 Bond All + Failsafe:** every managed link may carry traffic. The scheduler bundles across healthy links, removes failed links from the pool, continues through the remaining links, and reconnects failed links independently.
-- **⚡ Fastest Only (No Fallback):** keeps exactly one tunnel link active: the lowest effective-RTT healthy link. It pauses every other link and deliberately does **not** switch when that selected link fails. Switching back to Bond All + Failsafe resumes only the links paused by Fastest Only.
+- **⚡ Fastest Only (Auto Switch):** schedules tunnel packets on exactly one link: the healthy link with the lowest loss-adjusted RTT. Every other link stays connected and measured in standby, so a failed active link switches immediately to the next fastest healthy link. The client re-evaluates all links every 15 seconds and switches whenever another link is faster. Switching back to Bond All + Failsafe activates every connected link.
 
-Fastest Only disables bundling and automatic failover, but it still uses the relay/VPS and still gives the selected connection one stable VPN exit IP. For ordinary direct internet using only the fastest local WAN and no VPS, turn Open Speedify off and use normal macOS routing or a multi-WAN router.
+Fastest Only disables bundling but keeps automatic link selection and failover. Standby is coordinated at both endpoints, so neither the client nor relay schedules tunnel packets on standby links. It still uses the relay/VPS and still gives the selected connection one stable VPN exit IP. For ordinary direct internet using only the fastest local WAN and no VPS, turn Open Speedify off and use normal macOS routing or a multi-WAN router.
+
+The standby control message requires an updated client and relay. An old relay ignores it and may continue scheduling return traffic across standby links.
 
 ## 🌍 Add More Servers (Human or AI Agent)
 

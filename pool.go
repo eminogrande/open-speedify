@@ -36,6 +36,7 @@ type linkSnapshot struct {
 	SentBytes   uint64  `json:"sent_bytes"`
 	RecvBytes   uint64  `json:"recv_bytes"`
 	SendErrors  uint64  `json:"send_errors"`
+	Standby     bool    `json:"standby"`
 }
 
 type bondLink struct {
@@ -133,6 +134,7 @@ type linkPool struct {
 	seq           uint64
 	flowCursor    uint64
 	flowPin       map[uint32]byte
+	disabled      map[byte]bool
 	lastRebalance time.Time
 }
 
@@ -140,6 +142,7 @@ func newLinkPool() *linkPool {
 	return &linkPool{
 		links:         make(map[byte]*bondLink),
 		flowPin:       make(map[uint32]byte),
+		disabled:      make(map[byte]bool),
 		lastRebalance: time.Now(),
 	}
 }
@@ -172,6 +175,7 @@ func (p *linkPool) remove(id byte, conn *quic.Conn) {
 	l := p.links[id]
 	if l != nil && l.conn == conn {
 		delete(p.links, id)
+		delete(p.disabled, id)
 		p.rebuildOrderLocked()
 		p.mu.Unlock()
 		l.stopSender()
@@ -200,12 +204,38 @@ func (p *linkPool) count() int {
 	return len(p.links)
 }
 
+func (p *linkPool) activeCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	count := 0
+	for id := range p.links {
+		if !p.disabled[id] {
+			count++
+		}
+	}
+	return count
+}
+
+// setEnabled keeps a link connected and measured while excluding it from packet scheduling.
+func (p *linkPool) setEnabled(id byte, enabled bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, exists := p.links[id]; !exists {
+		return
+	}
+	if enabled {
+		delete(p.disabled, id)
+	} else {
+		p.disabled[id] = true
+	}
+}
+
 // pickLocked performs smooth weighted round-robin (used by tests & fallback).
 func (p *linkPool) pickLocked(exclude map[byte]bool) *bondLink {
 	var chosen *bondLink
 	totalWeight := 0
 	for _, id := range p.order {
-		if exclude != nil && exclude[id] {
+		if p.disabled[id] || (exclude != nil && exclude[id]) {
 			continue
 		}
 		l := p.links[id]
@@ -321,6 +351,17 @@ func (p *linkPool) send(packet []byte) error {
 		p.mu.Unlock()
 		return errNoLinks
 	}
+	active := 0
+	for _, id := range p.order {
+		if !p.disabled[id] {
+			active++
+		}
+	}
+	if active == 0 {
+		// Standby links remain connected, but no packet may leave while all are excluded.
+		p.mu.Unlock()
+		return nil
+	}
 	p.rebalanceLocked(time.Now())
 
 	var chosen *bondLink
@@ -330,15 +371,20 @@ func (p *linkPool) send(packet []byte) error {
 	// spilling over only when that link's send queue backs up (>= linkSpillThresh).
 	if fk, ok := ipv4FlowKey(packet); ok {
 		id, pinned := p.flowPin[fk]
-		if !pinned || p.links[id] == nil {
+		if !pinned || p.links[id] == nil || p.disabled[id] {
 			if len(p.flowPin) > 2048 {
 				clear(p.flowPin)
 			}
-			id = p.order[p.flowCursor%uint64(len(p.order))]
-			p.flowCursor++
+			for range p.order {
+				id = p.order[p.flowCursor%uint64(len(p.order))]
+				p.flowCursor++
+				if !p.disabled[id] {
+					break
+				}
+			}
 			p.flowPin[fk] = id
 		}
-		if l := p.links[id]; l != nil && l.txCh != nil && len(l.txCh) < linkSpillThresh {
+		if l := p.links[id]; l != nil && !p.disabled[id] && l.txCh != nil && len(l.txCh) < linkSpillThresh {
 			chosen = l
 		}
 	}
@@ -347,7 +393,7 @@ func (p *linkPool) send(packet []byte) error {
 	if chosen == nil {
 		for _, id := range p.order {
 			l := p.links[id]
-			if l.txCh != nil && len(l.txCh) < linkSpillThresh {
+			if !p.disabled[id] && l.txCh != nil && len(l.txCh) < linkSpillThresh {
 				chosen = l
 				break
 			}
@@ -358,7 +404,7 @@ func (p *linkPool) send(packet []byte) error {
 		bestLen := linkSendQueueLen
 		for _, id := range p.order {
 			l := p.links[id]
-			if l.txCh != nil && len(l.txCh) < bestLen {
+			if !p.disabled[id] && l.txCh != nil && len(l.txCh) < bestLen {
 				bestLen = len(l.txCh)
 				chosen = l
 			}
@@ -393,6 +439,9 @@ func (p *linkPool) snapshot() []linkSnapshot {
 	p.rebalanceLocked(time.Now())
 	totalWeight := 0
 	for _, id := range p.order {
+		if p.disabled[id] {
+			continue
+		}
 		w := p.links[id].weight
 		if w < 1 {
 			w = 1
@@ -409,7 +458,8 @@ func (p *linkPool) snapshot() []linkSnapshot {
 			minRttMs = float64(st.MinRTT) / float64(time.Millisecond)
 		}
 		wpct := 0.0
-		if totalWeight > 0 {
+		standby := p.disabled[id]
+		if totalWeight > 0 && !standby {
 			wpct = float64(l.weight) * 100.0 / float64(totalWeight)
 		}
 		out = append(out, linkSnapshot{
@@ -429,6 +479,7 @@ func (p *linkPool) snapshot() []linkSnapshot {
 			SentBytes:   l.sentBytes.Load(),
 			RecvBytes:   l.receivedBytes.Load(),
 			SendErrors:  l.sendErrors.Load(),
+			Standby:     standby,
 		})
 	}
 	return out

@@ -6,7 +6,7 @@ All notable changes to this project are documented here. Dates use ISO format.
 
 ### Added
 
-- **Switchable connection modes (`SpeedbondBar.swift`):** `🔧 More` now exposes explicit `🚀 Bond All + Failsafe` and `⚡ Fastest Only (No Fallback)` choices. Bond All keeps every managed link available for bundling and failover. Fastest Only selects the healthy link with the lowest loss-adjusted RTT, pauses every other link, and deliberately refuses automatic fallback if the selected link fails. Switching back resumes only links paused by Fastest Only. Selection persists across polling, uses a 20% improvement threshold to avoid flapping, and resets after Turn OFF. Both modes still use the remote relay and do not become direct internet routing.
+- **Switchable connection modes (`SpeedbondBar.swift`, `client.go`, `pool.go`, `protocol.go`, `relay.go`):** `🔧 More` exposes explicit `🚀 Bond All + Failsafe` and `⚡ Fastest Only (Auto Switch)` choices. Bond All keeps every managed link available for bundling and failover. Fastest Only schedules packets on the healthy link with the lowest loss-adjusted RTT while every other link remains connected and measured in standby. A failed active link switches immediately to the next fastest healthy link, and all links are re-evaluated every 15 seconds. A new authenticated link-mode control message disables scheduling at both client and relay, preventing standby links from carrying return traffic. Switching back activates every connected link. Both modes still use the remote relay and do not become direct internet routing.
 
 ### Documentation
 

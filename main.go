@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,7 +74,7 @@ func usage() {
   speedbond bridge -listen :4546 -target VPS:443 -iface wlx...
   sudo -E SPEEDBOND_TOKEN=... speedbond client -server VPS:443 -links en0,feth50,alfa=127.0.0.1:4546 -pin FINGERPRINT
   speedbond status [-json]
-  speedbond ctl <add|remove|pause|resume|stop> [arg]
+  speedbond ctl <add|remove|pause|resume|standby|stop> [arg]
   speedbond pick [-config relays.json] [-prefer NAME] [-json]
   speedbond bench [-url URL] [-streams 4] [-seconds 8]
 `)
@@ -231,7 +232,7 @@ func runControl(args []string) error {
 	flags.Parse(args)
 	rest := flags.Args()
 	if len(rest) == 0 {
-		return fmt.Errorf("usage: speedbond ctl <add|remove|pause|resume|stop> [arg]")
+		return fmt.Errorf("usage: speedbond ctl <add|remove|pause|resume|standby|stop> [arg]")
 	}
 	action := rest[0]
 	switch action {
@@ -267,6 +268,19 @@ func runControl(args []string) error {
 			return err
 		}
 		fmt.Printf("Resumed link %s\n", rest[1])
+	case "standby":
+		if len(rest) < 3 {
+			return fmt.Errorf("usage: speedbond ctl standby <name> <true|false>")
+		}
+		value, err := strconv.ParseBool(rest[2])
+		if err != nil {
+			return fmt.Errorf("standby value must be true or false")
+		}
+		path := "/links/standby?name=" + url.QueryEscape(rest[1]) + "&value=" + strconv.FormatBool(value)
+		if err := postControl(*controlAddr, path); err != nil {
+			return err
+		}
+		fmt.Printf("Link %s standby=%v\n", rest[1], value)
 	case "stop":
 		if err := postControl(*controlAddr, "/stop"); err != nil {
 			return err

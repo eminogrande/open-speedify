@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	protocolName  = "open-speedify/1"
-	helloSize     = 16 + 1 + sha256.Size
-	tunnelMTU     = 1150
-	maxPacketSize = 1400
+	protocolName    = "open-speedify/1"
+	helloSize       = 16 + 1 + sha256.Size
+	controlLinkMode = 1
+	tunnelMTU       = 1150
+	maxPacketSize   = 1400
 )
 
 type hello struct {
@@ -57,6 +58,28 @@ func readHello(r io.Reader) (hello, error) {
 
 func (h hello) authorized(want [sha256.Size]byte) bool {
 	return subtle.ConstantTimeCompare(h.Token[:], want[:]) == 1
+}
+
+// writeLinkMode marks a connected link as active or standby. Standby links stay
+// connected and measured, but neither endpoint schedules tunnel packets on them.
+func writeLinkMode(w io.Writer, standby bool) error {
+	enabled := byte(0)
+	if standby {
+		enabled = 1
+	}
+	_, err := w.Write([]byte{controlLinkMode, enabled})
+	return err
+}
+
+func readLinkMode(r io.Reader) (bool, error) {
+	var b [2]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return false, err
+	}
+	if b[0] != controlLinkMode || b[1] > 1 {
+		return false, errors.New("invalid link mode message")
+	}
+	return b[1] == 1, nil
 }
 
 func writeHelloReply(w io.Writer, ip net.IP, err error) error {

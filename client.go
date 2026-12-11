@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,11 +66,12 @@ func parseLinkSpecs(value string) ([]linkSpec, error) {
 }
 
 type managedLink struct {
-	id     byte
-	spec   linkSpec
-	cancel context.CancelFunc
-	paused atomic.Bool
-	wake   chan struct{}
+	id      byte
+	spec    linkSpec
+	cancel  context.CancelFunc
+	paused  atomic.Bool
+	standby atomic.Bool
+	wake    chan struct{}
 
 	mu           sync.Mutex
 	active       *bondLink
@@ -86,6 +88,7 @@ type linkStatusJSON struct {
 	Endpoint    string  `json:"endpoint,omitempty"`
 	State       string  `json:"state"`
 	Paused      bool    `json:"paused"`
+	Standby     bool    `json:"standby"`
 	LastError   string  `json:"last_error,omitempty"`
 	Weight      int     `json:"weight"`
 	WeightPct   float64 `json:"weight_pct"`
@@ -102,20 +105,20 @@ type linkStatusJSON struct {
 }
 
 type clientStatusJSON struct {
-	Running       bool             `json:"running"`
-	Server        string           `json:"server"`
-	RelayName     string           `json:"relay_name,omitempty"`
-	Tunnel        string           `json:"tunnel"`
-	TunnelIP      string           `json:"tunnel_ip"`
-	MTU           int              `json:"mtu"`
-	Routing       bool             `json:"routing"`
-	UptimeSec     int64            `json:"uptime_sec"`
-	ActiveLinks   int              `json:"active_links"`
-	TotalLinks    int              `json:"total_links"`
-	TotalTxMbps   float64          `json:"total_tx_mbps"`
-	TotalRxMbps   float64          `json:"total_rx_mbps"`
-	Reassembler   reassemblerStats `json:"reassembler"`
-	Links         []linkStatusJSON `json:"links"`
+	Running     bool             `json:"running"`
+	Server      string           `json:"server"`
+	RelayName   string           `json:"relay_name,omitempty"`
+	Tunnel      string           `json:"tunnel"`
+	TunnelIP    string           `json:"tunnel_ip"`
+	MTU         int              `json:"mtu"`
+	Routing     bool             `json:"routing"`
+	UptimeSec   int64            `json:"uptime_sec"`
+	ActiveLinks int              `json:"active_links"`
+	TotalLinks  int              `json:"total_links"`
+	TotalTxMbps float64          `json:"total_tx_mbps"`
+	TotalRxMbps float64          `json:"total_rx_mbps"`
+	Reassembler reassemblerStats `json:"reassembler"`
+	Links       []linkStatusJSON `json:"links"`
 }
 
 type clientManager struct {
@@ -315,6 +318,33 @@ func (m *clientManager) removeLink(name string) error {
 	return nil
 }
 
+func (m *clientManager) setStandby(name string, standby bool) error {
+	m.mu.Lock()
+	ml, ok := m.links[name]
+	m.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("link %q not found", name)
+	}
+	ml.standby.Store(standby)
+
+	ml.mu.Lock()
+	active := ml.active
+	ml.mu.Unlock()
+	if active == nil {
+		return nil
+	}
+	m.pool.setEnabled(ml.id, !standby)
+	if err := sendLinkMode(m.ctx, active.conn, standby); err != nil {
+		return fmt.Errorf("set link %q standby: %w", name, err)
+	}
+	mode := "active"
+	if standby {
+		mode = "standby"
+	}
+	log.Printf("link=%s mode=%s", name, mode)
+	return nil
+}
+
 func (m *clientManager) setPaused(name string, paused bool) error {
 	m.mu.Lock()
 	ml, ok := m.links[name]
@@ -432,6 +462,10 @@ func (m *clientManager) manageLink(ctx context.Context, ml *managedLink) {
 				continue
 			}
 			err = m.pool.add(link)
+			if err == nil {
+				m.pool.setEnabled(ml.id, !ml.standby.Load())
+				err = sendLinkMode(ctx, link.conn, ml.standby.Load())
+			}
 		}
 		if err != nil {
 			ml.mu.Lock()
@@ -446,6 +480,7 @@ func (m *clientManager) manageLink(ctx context.Context, ml *managedLink) {
 			}
 			log.Printf("link=%s connect failed: %v", ml.spec.Name, err)
 			if link != nil {
+				m.pool.remove(ml.id, link.conn)
 				link.close(1, "setup failed")
 			}
 			if !sleepOrWake(ctx, time.Second, ml.wake) {
@@ -565,8 +600,13 @@ func (m *clientManager) status() clientStatusJSON {
 			LastError: lastErr,
 		}
 		if snap, ok := byID[ml.id]; ok {
-			activeCount++
-			item.State = "UP"
+			item.Standby = snap.Standby
+			if snap.Standby {
+				item.State = "STANDBY"
+			} else {
+				activeCount++
+				item.State = "UP"
+			}
 			item.Weight = snap.Weight
 			item.WeightPct = snap.WeightPct
 			item.RTTMs = snap.RTTMs
@@ -641,6 +681,24 @@ func (m *clientManager) startControlServer(addr string) (*http.Server, error) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"ok": "removed", "name": name})
 	})
+	mux.HandleFunc("/links/standby", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		name := strings.TrimSpace(r.URL.Query().Get("name"))
+		standby, err := strconv.ParseBool(r.URL.Query().Get("value"))
+		if err != nil {
+			http.Error(w, "value must be true or false", http.StatusBadRequest)
+			return
+		}
+		if err := m.setStandby(name, standby); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"ok": "updated", "name": name})
+	})
 	mux.HandleFunc("/links/pause", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST required", http.StatusMethodNotAllowed)
@@ -679,6 +737,21 @@ func (m *clientManager) startControlServer(addr string) (*http.Server, error) {
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
 	go srv.Serve(ln)
 	return srv, nil
+}
+
+func sendLinkMode(ctx context.Context, conn *quic.Conn, standby bool) error {
+	modeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(modeCtx)
+	if err != nil {
+		return err
+	}
+	stream.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if err := writeLinkMode(stream, standby); err != nil {
+		stream.Close()
+		return err
+	}
+	return stream.Close()
 }
 
 func dialClientLink(ctx context.Context, remote *net.UDPAddr, tlsConfig *tls.Config, token string, session [16]byte, id byte, name string) (*bondLink, net.IP, error) {

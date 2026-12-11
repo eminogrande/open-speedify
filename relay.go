@@ -135,15 +135,40 @@ func (s *relayServer) handleConn(ctx context.Context, conn *quic.Conn) {
 		return
 	}
 	stream.Close()
+	go session.acceptLinkMode(ctx, conn, h.Link)
 	log.Printf("session=%x link=%d remote=%s connected address=%s active_links=%d",
-		h.Session[:4], h.Link, conn.RemoteAddr(), session.ip, session.pool.count())
+		h.Session[:4], h.Link, conn.RemoteAddr(), session.ip, session.pool.activeCount())
 	err = receiveDatagrams(conn, session.reassembler, &link.received, &link.receivedBytes)
 	session.pool.remove(h.Link, conn)
 	if session.pool.count() == 0 {
 		session.emptySince.Store(time.Now().UnixNano())
 	}
 	log.Printf("session=%x link=%d disconnected: %v active_links=%d",
-		h.Session[:4], h.Link, err, session.pool.count())
+		h.Session[:4], h.Link, err, session.pool.activeCount())
+}
+
+func (s *relaySession) acceptLinkMode(ctx context.Context, conn *quic.Conn, linkID byte) {
+	for {
+		stream, err := conn.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		go func() {
+			defer stream.Close()
+			stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+			standby, err := readLinkMode(stream)
+			if err != nil {
+				return
+			}
+			s.pool.setEnabled(linkID, !standby)
+			mode := "active"
+			if standby {
+				mode = "standby"
+			}
+			log.Printf("session=%x link=%d mode=%s active_links=%d",
+				s.id[:4], linkID, mode, s.pool.activeCount())
+		}()
+	}
 }
 
 func (s *relayServer) sessionFor(id [16]byte) (*relaySession, error) {
