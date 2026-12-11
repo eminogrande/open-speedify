@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Dates use ISO format.
 
 ### Added
 
+- **Live relay switching (`client.go`, `pick.go`, `SpeedbondBar.swift`):** `🔧 More ▸ 🌍 Server` now moves every managed link to the chosen relay through `POST /relay` without restarting the client or dropping the tunnel. The menu bar app resolves relay, pin, and token in the user session and posts them as JSON, because the root-owned client cannot read the login Keychain and would otherwise reuse the previous relay's token and reconnect forever. `auto` probes every relay and switches to the fastest healthy one. The Alfa UDP bridge is re-pointed after each switch.
+- **Persistent connection logs (`client.go`, `SpeedbondBar.swift`, `start-bond.sh`):** the client log appends across restarts and rolls over at 5 MB. The status API exposes the last 200 connection events under `🔧 More ▸ 📜 Recent Events`, and `🔧 More ▸ 📂 Open Log File` opens the full log.
+- **Gateway-less link pruning (`SpeedbondBar.swift`):** interfaces that repeatedly fail with `route: no gateway for relay` are removed after three failures and stay dropped until they report a healthy link.
+
+### Fixed
+
+- **Relay switch reconnect loop:** switching to a relay whose token lives in the macOS Keychain failed because the root client fell back to the previous relay's token; the app now passes the resolved token in the request body.
+- **Standby control against older relays:** the link-mode control stream is only sent when a link is actually placed in standby, and a relay that rejects it no longer takes the link down.
+
 - **Switchable connection modes (`SpeedbondBar.swift`, `client.go`, `pool.go`, `protocol.go`, `relay.go`):** `🔧 More` exposes explicit `🚀 Bond All + Failsafe` and `⚡ Fastest Only (Auto Switch)` choices. Bond All keeps every managed link available for bundling and failover. Fastest Only schedules packets on the healthy link with the lowest loss-adjusted RTT while every other link remains connected and measured in standby. A failed active link switches immediately to the next fastest healthy link, and all links are re-evaluated every 15 seconds. A new authenticated link-mode control message disables scheduling at both client and relay, preventing standby links from carrying return traffic. Switching back activates every connected link. Both modes still use the remote relay and do not become direct internet routing.
 
 ### Documentation

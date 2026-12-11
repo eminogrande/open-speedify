@@ -108,6 +108,31 @@ func resolveRelayToken(r relayEntry) (string, error) {
 	return "", fmt.Errorf("no token configured for relay %q (set token, token_keychain, or SPEEDBOND_TOKEN)", r.Name)
 }
 
+// resolveRelayTokenStrict resolves a relay token without falling back to the
+// process environment. The client runs as root, where the user's login Keychain
+// is unreadable; silently reusing another relay's token makes a relay switch
+// fail with endless "connection closed" reconnects.
+func resolveRelayTokenStrict(r relayEntry) (string, error) {
+	if t := strings.TrimSpace(r.Token); t != "" {
+		return t, nil
+	}
+	if r.TokenKeychain != "" && runtime.GOOS == "darwin" {
+		candidates := [][]string{{"find-generic-password", "-s", r.TokenKeychain, "-w"}}
+		if user := os.Getenv("SUDO_USER"); user != "" {
+			candidates = append([][]string{{"find-generic-password", "-a", user, "-s", r.TokenKeychain, "-w"}}, candidates...)
+		}
+		for _, args := range candidates {
+			out, err := exec.Command("security", args...).Output()
+			if err == nil {
+				if t := strings.TrimSpace(string(out)); len(t) >= 16 {
+					return t, nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("no token available for relay %q; the menu bar app passes it explicitly", r.Name)
+}
+
 type physIface struct {
 	name string
 	ip   net.IP

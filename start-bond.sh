@@ -274,7 +274,11 @@ export SPEEDBOND_TOKEN="$TOKEN"
 # Clear macOS SOCKS5 proxy while bonded so browsers use the combined VPN (never touch /tmp/alfa-mode)
 clear_macos_socks
 
-: >"$LOG"
+# Keep reconnect history across restarts: append and roll over past 5 MB.
+if [[ -f "$LOG" ]] && [[ "$(stat -f%z "$LOG")" -gt 5242880 ]]; then
+  mv -f "$LOG" "$LOG.1"
+fi
+printf '\n=== start-bond %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S')" >>"$LOG"
 app=""
 cleanup() {
   if [[ -n "$app" ]]; then

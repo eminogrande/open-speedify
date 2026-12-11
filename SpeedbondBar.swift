@@ -46,6 +46,9 @@ struct ClientStatus: Decodable {
     let total_rx_mbps: Double
     let reassembler: ReassemblerStats
     let links: [LinkStatus]
+    let switching: Bool?
+    let switch_error: String?
+    let events: [String]?
 }
 
 struct RelayEntry: Codable {
@@ -89,6 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastAlfaTry: Date = .distantPast
     private var lastAlfaHeal: Date = .distantPast
     private var lastPhoneHeal: Date = .distantPast
+    private var routeFailures: [String: Int] = [:]
+    private var routeDropped = Set<String>()
 
     // Fastest-only mode keeps standby links connected and measured, but schedules
     // tunnel packets on exactly one active link. It switches automatically.
@@ -261,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             for dev in liveIfaces.sorted() where existing[dev] == nil {
+                guard !self.routeDropped.contains(dev), self.hasGateway(dev) else { continue }
                 self.postControlSync("/links/add?spec=\(dev)")
                 DispatchQueue.main.async {
                     self.setNote("Added \(self.friendlyLabel(dev))")
@@ -273,6 +279,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let exists = self.runShell("ifconfig \(link.name) >/dev/null 2>&1").code == 0
                     if !exists {
                         self.postControlSync("/links/remove?name=\(link.name)")
+                    }
+                }
+                // A link that can never reach the relay (no gateway) only produces
+                // reconnect noise, so drop it after repeated route failures.
+                if link.state == "DOWN", (link.last_error ?? "").hasPrefix("route:") {
+                    let count = (self.routeFailures[link.name] ?? 0) + 1
+                    self.routeFailures[link.name] = count
+                    if count >= 3 {
+                        self.postControlSync("/links/remove?name=\(link.name)")
+                        self.routeFailures[link.name] = nil
+                        self.routeDropped.insert(link.name)
+                        DispatchQueue.main.async {
+                            self.setNote("Dropped \(self.friendlyLabel(link.name)) · no gateway")
+                        }
+                    }
+                } else {
+                    self.routeFailures[link.name] = nil
+                    if link.state == "UP" {
+                        self.routeDropped.remove(link.name)
                     }
                 }
             }
@@ -357,6 +382,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func render() {
         if busyText != nil {
             updateTitle("⏳ 🚀")
+        } else if currentStatus?.switching == true {
+            updateTitle("🔄 🚀")
         } else if benchRunning {
             updateTitle("⚡ 🚀 …")
         } else if let st = currentStatus {
@@ -380,6 +407,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if let busy = busyText {
             addLabel("⏳ \(busy)", bold: true)
+        } else if currentStatus?.switching == true {
+            addLabel("🔄 Switching server…", bold: true)
         } else if let st = currentStatus {
             if st.active_links >= 2 {
                 addLabel("🟢 Combined · \(st.active_links) connections", bold: true)
@@ -517,6 +546,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         more.addItem(.separator())
+        if let events = currentStatus?.events, !events.isEmpty {
+            let eventsRoot = NSMenuItem(title: "📜 Recent Events", action: nil, keyEquivalent: "")
+            let eventsMenu = NSMenu()
+            for line in events.suffix(12) {
+                let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+                item.isEnabled = false
+                eventsMenu.addItem(item)
+            }
+            eventsRoot.submenu = eventsMenu
+            more.addItem(eventsRoot)
+        }
+        let logItem = NSMenuItem(title: "📂 Open Log File", action: #selector(openLog), keyEquivalent: "")
+        logItem.target = self
+        more.addItem(logItem)
+
         let repairPhone = NSMenuItem(title: "🤖 Repair Android USB", action: #selector(connectPhone), keyEquivalent: "")
         repairPhone.target = self
         more.addItem(repairPhone)
@@ -567,9 +611,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             // Clear macOS SOCKS5 proxy while bonded (never touch /tmp/alfa-mode)
             self.clearMacOSSocksIfEnabled()
+            self.rotateLogFile()
 
             let launchCmd = """
-            /usr/bin/python3 -c 'import subprocess; subprocess.Popen(["/bin/bash","-c","set -a; source /tmp/speedbond-launch.env; rm -f /tmp/speedbond-launch.env; exec \(self.baseDir)/speedbond client -server \\"$SPEEDBOND_SERVER\\" -relay-name \\"$SPEEDBOND_RELAY_NAME\\" -links \\"$SPEEDBOND_LINKS\\" -pin \\"$SPEEDBOND_PIN\\""], stdin=subprocess.DEVNULL, stdout=open("/tmp/open-speedify-client.log","wb"), stderr=subprocess.STDOUT, start_new_session=True)'
+            /usr/bin/python3 -c 'import subprocess; subprocess.Popen(["/bin/bash","-c","set -a; source /tmp/speedbond-launch.env; rm -f /tmp/speedbond-launch.env; exec \(self.baseDir)/speedbond client -server \\"$SPEEDBOND_SERVER\\" -relay-name \\"$SPEEDBOND_RELAY_NAME\\" -links \\"$SPEEDBOND_LINKS\\" -pin \\"$SPEEDBOND_PIN\\""], stdin=subprocess.DEVNULL, stdout=open("/tmp/open-speedify-client.log","ab"), stderr=subprocess.STDOUT, start_new_session=True)'
             """
             let ok = self.runAdminShell(launchCmd)
             if ok.code == 0 {
@@ -624,12 +669,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func selectRelay(_ sender: NSMenuItem) {
         guard let sel = sender.representedObject as? String else { return }
         saveSelectedRelay(sel)
-        if currentStatus != nil {
-            setNote("Server → \(sel == "auto" ? "Auto (Fastest)" : sel). Turn OFF & ON to switch.")
-        } else {
-            setNote("Server → \(sel == "auto" ? "Auto (Fastest)" : sel)")
+        let label = sel == "auto" ? "Auto (Fastest)" : sel
+        guard currentStatus != nil else {
+            setNote("Server → \(label)")
+            render()
+            return
         }
+        setNote("Switching server…")
         render()
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let body = self.resolveRelayRequest(sel) else {
+                DispatchQueue.main.async {
+                    self.setNote("No token or reachable server for \(label)")
+                    self.render()
+                }
+                return
+            }
+            self.postControlJSON("/relay", body: body) { [weak self] err in
+                guard let self = self else { return }
+                DispatchQueue.main.async {
+                    if let err = err {
+                        self.setNote("Switch failed: \(err)")
+                        self.render()
+                        return
+                    }
+                    self.setNote("Server → \(label)")
+                    self.render()
+                }
+                // The Alfa UDP bridge targets one relay, so re-point it after a switch.
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if self.currentStatus?.links.contains(where: { $0.name == "alfa" }) == true {
+                        _ = self.runShell("\(self.baseDir)/start-bond.sh --setup-alfa")
+                    }
+                    DispatchQueue.main.async { self.poll() }
+                }
+            }
+        }
+    }
+
+    /// Resolve a relay selection to a concrete relay without restarting the client.
+    /// "auto" runs the same QUIC picker used at startup and returns the fastest healthy relay.
+    private func resolveRelay(_ selection: String) -> RelayEntry? {
+        guard let cfg = loadRelayConfig() else { return nil }
+        if selection != "auto" {
+            return cfg.relays.first { $0.name == selection || $0.server == selection }
+        }
+        let res = runShell("\(baseDir)/speedbond pick -json")
+        guard res.code == 0,
+              let data = res.out.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let best = json["best"] as? [String: Any],
+              let server = best["server"] as? String,
+              let pin = best["pin"] as? String else {
+            return cfg.relays.first
+        }
+        let name = (best["name"] as? String) ?? server
+        return RelayEntry(name: name, server: server, pin: pin, token: best["token"] as? String, token_keychain: nil)
+    }
+
+    /// Resolve a relay completely in the user session. The client runs as root and
+    /// cannot read the login Keychain, so the token is read here and posted in the
+    /// request body instead of the URL.
+    private func resolveRelayRequest(_ selection: String) -> [String: String]? {
+        guard let entry = resolveRelay(selection) else { return nil }
+        var token = entry.token ?? ""
+        if token.isEmpty, let keychain = entry.token_keychain, !keychain.isEmpty {
+            let user = NSUserName()
+            let res = runShell("security find-generic-password -a \(user) -s \(keychain) -w 2>/dev/null || security find-generic-password -s \(keychain) -w 2>/dev/null")
+            token = res.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !token.isEmpty else { return nil }
+        return ["name": entry.name, "server": entry.server, "pin": entry.pin, "token": token]
+    }
+
+    /// Only interfaces that can actually reach the relay are worth adding: an
+    /// address without a gateway (self-assigned USB Ethernet, dead tether) would
+    /// otherwise loop forever on "no gateway for relay" and flood the log.
+    private func hasGateway(_ dev: String) -> Bool {
+        if runShell("route -n get -ifscope \(dev) default >/dev/null 2>&1").code == 0 { return true }
+        return runShell("ipconfig getsummary \(dev) 2>/dev/null | grep -q 'Router : '").code == 0
+    }
+
+    private func openLogFile() {
+        _ = runShell("open -a TextEdit /tmp/open-speedify-client.log >/dev/null 2>&1 || open /tmp/open-speedify-client.log")
+    }
+
+    /// Keep reconnect history across restarts: append to the log and roll it over
+    /// once it grows past 5 MB so it never fills the disk.
+    private func rotateLogFile() {
+        _ = runShell("""
+        LOG=/tmp/open-speedify-client.log
+        if [ -f "$LOG" ] && [ "$(stat -f%z "$LOG")" -gt 5242880 ]; then
+          mv -f "$LOG" "$LOG.1"
+        fi
+        """)
     }
 
     @objc private func checkRelays() {
@@ -834,6 +967,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func openLog() {
+        openLogFile()
+    }
+
     @objc private func openTUI() {
         _ = runShell("osascript -e 'tell application \"Terminal\" to do script \"bond\"' -e 'tell application \"Terminal\" to activate'")
     }
@@ -867,6 +1004,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
                 let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? "error \(http.statusCode)"
                 done(body.trimmingCharacters(in: .whitespacesAndNewlines))
+                return
+            }
+            done(nil)
+        }.resume()
+    }
+
+    private func postControlJSON(_ path: String, body: [String: String], done: @escaping (String?) -> Void) {
+        guard let url = URL(string: ctrlURL + path),
+              let payload = try? JSONSerialization.data(withJSONObject: body) else { done("bad request"); return }
+        var req = URLRequest(url: url, timeoutInterval: 5.0)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = payload
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if let err = err { done(err.localizedDescription); return }
+            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? "error \(http.statusCode)"
+                done(text.trimmingCharacters(in: .whitespacesAndNewlines))
                 return
             }
             done(nil)

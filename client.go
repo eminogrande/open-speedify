@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -24,6 +25,15 @@ type linkSpec struct {
 	Name      string `json:"name"`
 	Interface string `json:"interface,omitempty"`
 	Endpoint  string `json:"endpoint,omitempty"`
+}
+
+// relaySwitchRequest is the JSON body accepted by POST /relay.
+type relaySwitchRequest struct {
+	Name   string `json:"name"`
+	Server string `json:"server"`
+	Pin    string `json:"pin"`
+	Token  string `json:"token"`
+	Config string `json:"config"`
 }
 
 func parseLinkSpec(raw string) (linkSpec, error) {
@@ -119,6 +129,9 @@ type clientStatusJSON struct {
 	TotalRxMbps float64          `json:"total_rx_mbps"`
 	Reassembler reassemblerStats `json:"reassembler"`
 	Links       []linkStatusJSON `json:"links"`
+	Switching   bool             `json:"switching"`
+	SwitchError string           `json:"switch_error,omitempty"`
+	Events      []string         `json:"events"`
 }
 
 type clientManager struct {
@@ -141,6 +154,53 @@ type clientManager struct {
 	mu     sync.Mutex
 	links  map[string]*managedLink
 	usedID map[byte]bool
+
+	// Relay switching state. A switch replaces every link with the same specs
+	// pointed at the new relay, keeping the tunnel interface and routes intact.
+	switchMu    sync.Mutex
+	switchToken uint64
+	switching   bool
+	switchErr   string
+
+	// Relays built before standby support close the connection when a link-mode
+	// control stream arrives, so stop trying after the first failure.
+	modeUnsupported atomic.Bool
+
+	events *eventLog
+}
+
+// eventLog keeps the most recent connection events so reconnect problems stay
+// visible in the UI and in the status API after a link drops.
+type eventLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+const eventLogCapacity = 200
+
+func (e *eventLog) add(line string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lines = append(e.lines, time.Now().Format("15:04:05")+" "+line)
+	if len(e.lines) > eventLogCapacity {
+		e.lines = append([]string(nil), e.lines[len(e.lines)-eventLogCapacity:]...)
+	}
+}
+
+func (e *eventLog) snapshot() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.lines...)
+}
+
+// event records a connection event in the log file and in the in-memory ring
+// buffer exposed through the status API.
+func (m *clientManager) event(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	log.Print(line)
+	if m.events != nil {
+		m.events.add(line)
+	}
 }
 
 func runClient(ctx context.Context, args []string) error {
@@ -208,6 +268,7 @@ func runClient(ctx context.Context, args []string) error {
 		ready:       make(chan net.IP, 1),
 		links:       make(map[string]*managedLink),
 		usedID:      make(map[byte]bool),
+		events:      &eventLog{},
 	}
 	defer mgr.cleanupAllLinks()
 
@@ -334,15 +395,26 @@ func (m *clientManager) setStandby(name string, standby bool) error {
 		return nil
 	}
 	m.pool.setEnabled(ml.id, !standby)
-	if err := sendLinkMode(m.ctx, active.conn, standby); err != nil {
-		return fmt.Errorf("set link %q standby: %w", name, err)
-	}
+	m.sendMode(m.ctx, active, standby)
 	mode := "active"
 	if standby {
 		mode = "standby"
 	}
-	log.Printf("link=%s mode=%s", name, mode)
+	m.event("link=%s mode=%s", name, mode)
 	return nil
+}
+
+// sendMode tells the relay whether a link may carry tunnel packets. Standby is an
+// optimization: if the relay does not support it, the link keeps working and the
+// relay may still schedule return traffic on it.
+func (m *clientManager) sendMode(ctx context.Context, link *bondLink, standby bool) {
+	if m.modeUnsupported.Load() {
+		return
+	}
+	if err := sendLinkMode(ctx, link.conn, standby); err != nil {
+		m.modeUnsupported.Store(true)
+		m.event("link=%s standby mode unsupported by relay: %v", link.name, err)
+	}
 }
 
 func (m *clientManager) setPaused(name string, paused bool) error {
@@ -433,13 +505,16 @@ func (m *clientManager) manageLink(ctx context.Context, ml *managedLink) {
 			hasRoute := ml.routeCleanup != nil
 			ml.mu.Unlock()
 			if !hasRoute {
-				rc, err := configureRelayHost(m.remote.IP, ml.spec.Interface)
+				m.mu.Lock()
+				relayIP := m.remote.IP
+				m.mu.Unlock()
+				rc, err := configureRelayHost(relayIP, ml.spec.Interface)
 				if err != nil {
 					ml.mu.Lock()
 					ml.state = "DOWN"
 					ml.lastErr = fmt.Sprintf("route: %v", err)
 					ml.mu.Unlock()
-					log.Printf("link=%s route setup failed: %v", ml.spec.Name, err)
+					m.event("link=%s route setup failed: %v", ml.spec.Name, err)
 					if !sleepOrWake(ctx, time.Second, ml.wake) {
 						return
 					}
@@ -455,7 +530,10 @@ func (m *clientManager) manageLink(ctx context.Context, ml *managedLink) {
 		ml.state = "CONNECTING"
 		ml.mu.Unlock()
 
-		link, ip, err := dialClientLinkSpec(ctx, m.remote, m.tlsConfig, m.token, m.session, ml.id, ml.spec)
+		m.mu.Lock()
+		remote, tlsConfig := m.remote, m.tlsConfig
+		m.mu.Unlock()
+		link, ip, err := dialClientLinkSpec(ctx, remote, tlsConfig, m.token, m.session, ml.id, ml.spec)
 		if err == nil {
 			if ml.paused.Load() || ctx.Err() != nil {
 				link.close(0, "paused")
@@ -464,7 +542,11 @@ func (m *clientManager) manageLink(ctx context.Context, ml *managedLink) {
 			err = m.pool.add(link)
 			if err == nil {
 				m.pool.setEnabled(ml.id, !ml.standby.Load())
-				err = sendLinkMode(ctx, link.conn, ml.standby.Load())
+				// Only announce standby state; an active link needs no control stream,
+				// which keeps older relays working.
+				if ml.standby.Load() {
+					m.sendMode(ctx, link, true)
+				}
 			}
 		}
 		if err != nil {
@@ -478,7 +560,7 @@ func (m *clientManager) manageLink(ctx context.Context, ml *managedLink) {
 			if rc != nil {
 				rc()
 			}
-			log.Printf("link=%s connect failed: %v", ml.spec.Name, err)
+			m.event("link=%s connect failed: %v", ml.spec.Name, err)
 			if link != nil {
 				m.pool.remove(ml.id, link.conn)
 				link.close(1, "setup failed")
@@ -501,7 +583,7 @@ func (m *clientManager) manageLink(ctx context.Context, ml *managedLink) {
 		case m.ready <- ip:
 		default:
 		}
-		log.Printf("link=%s connected ip=%s rtt=%s", ml.spec.Name, ip, link.conn.ConnectionStats().SmoothedRTT)
+		m.event("link=%s connected ip=%s rtt=%s", ml.spec.Name, ip, link.conn.ConnectionStats().SmoothedRTT)
 		err = receiveDatagrams(link.conn, m.reassembler, &link.received, &link.receivedBytes)
 
 		m.pool.remove(ml.id, link.conn)
@@ -529,11 +611,143 @@ func (m *clientManager) manageLink(ctx context.Context, ml *managedLink) {
 		if ml.paused.Load() || ctx.Err() != nil {
 			continue
 		}
-		log.Printf("link=%s disconnected: %v; reconnecting", ml.spec.Name, err)
+		m.event("link=%s disconnected: %v; reconnecting", ml.spec.Name, err)
 		if !sleepOrWake(ctx, 500*time.Millisecond, ml.wake) {
 			return
 		}
 	}
+}
+
+// switchRelay moves every managed link to a new relay without restarting the
+// client. The tunnel interface, routes, and session stay in place; each link
+// reconnects with the same spec against the new relay.
+func (m *clientManager) switchRelay(server, pin, name, token string) error {
+	remote, err := net.ResolveUDPAddr("udp4", server)
+	if err != nil {
+		return fmt.Errorf("resolve relay %s: %w", server, err)
+	}
+	tlsConfig, err := clientTLS(pin)
+	if err != nil {
+		return err
+	}
+
+	m.switchMu.Lock()
+	if m.switching {
+		m.switchMu.Unlock()
+		return fmt.Errorf("relay switch already in progress")
+	}
+	m.switching = true
+	m.switchErr = ""
+	m.switchToken++
+	switchID := m.switchToken
+	m.switchMu.Unlock()
+
+	m.mu.Lock()
+	m.remote = remote
+	m.tlsConfig = tlsConfig
+	m.serverStr = server
+	m.relayName = name
+	if strings.TrimSpace(token) != "" {
+		m.token = token
+	}
+	links := make([]*managedLink, 0, len(m.links))
+	for _, ml := range m.links {
+		links = append(links, ml)
+	}
+	m.mu.Unlock()
+
+	m.event("relay switch: server=%s links=%d", server, len(links))
+	for _, ml := range links {
+		ml.mu.Lock()
+		active := ml.active
+		ml.active = nil
+		cleanup := ml.routeCleanup
+		ml.routeCleanup = nil
+		ml.state = "CONNECTING"
+		ml.lastErr = ""
+		ml.mu.Unlock()
+		if active != nil {
+			m.pool.remove(ml.id, active.conn)
+			active.close(0, "relay switch")
+		}
+		if cleanup != nil {
+			cleanup()
+		}
+		select {
+		case ml.wake <- struct{}{}:
+		default:
+		}
+	}
+
+	go func() {
+		deadline := time.Now().Add(25 * time.Second)
+		for time.Now().Before(deadline) {
+			if m.pool.activeCount() > 0 {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		m.switchMu.Lock()
+		defer m.switchMu.Unlock()
+		if m.switchToken != switchID {
+			return
+		}
+		m.switching = false
+		if m.pool.activeCount() == 0 {
+			m.switchErr = "no link connected to " + server
+			m.event("relay switch failed: %s", m.switchErr)
+			return
+		}
+		m.event("relay switch complete: server=%s active_links=%d", server, m.pool.activeCount())
+	}()
+	return nil
+}
+
+// switchRelayByName resolves a relay from relays.json (including its token,
+// which may live in the macOS Keychain) and switches every link to it.
+// "auto" runs the same QUIC probe used at startup and picks the fastest healthy relay.
+func (m *clientManager) switchRelayByName(selection, configPath string) error {
+	path := configPath
+	if strings.TrimSpace(path) == "" {
+		path = defaultRelayConfigPath()
+	}
+	cfg, err := loadRelayConfig(path)
+	if err != nil {
+		return err
+	}
+	var entry relayEntry
+	found := false
+	if strings.EqualFold(strings.TrimSpace(selection), "auto") || selection == "" {
+		picked := pickBestRelay(m.ctx, cfg.Relays, "auto", 4*time.Second)
+		if picked.Best == nil {
+			return fmt.Errorf("no reachable relay in %s", path)
+		}
+		for _, r := range cfg.Relays {
+			if r.Server == picked.Best.Server {
+				entry, found = r, true
+				break
+			}
+		}
+		if !found {
+			entry = relayEntry{Name: picked.Best.Name, Server: picked.Best.Server, Pin: picked.Best.Pin, Token: picked.Best.Token}
+			found = true
+		}
+	} else {
+		for _, r := range cfg.Relays {
+			if r.Name == selection || r.Server == selection {
+				entry, found = r, true
+				break
+			}
+		}
+	}
+	if !found {
+		return fmt.Errorf("relay %q not found in %s", selection, path)
+	}
+	token, err := resolveRelayTokenStrict(entry)
+	if err != nil {
+		return err
+	}
+	return m.switchRelay(entry.Server, entry.Pin, entry.Name, token)
 }
 
 func (m *clientManager) syncTunnelIP(ip net.IP) {
@@ -623,10 +837,17 @@ func (m *clientManager) status() clientStatusJSON {
 		linksOut = append(linksOut, item)
 	}
 
-	return clientStatusJSON{
+	m.mu.Lock()
+	serverStr, relayName := m.serverStr, m.relayName
+	m.mu.Unlock()
+	m.switchMu.Lock()
+	switching, switchErr := m.switching, m.switchErr
+	m.switchMu.Unlock()
+
+	out := clientStatusJSON{
 		Running:     m.ctx.Err() == nil,
-		Server:      m.serverStr,
-		RelayName:   m.relayName,
+		Server:      serverStr,
+		RelayName:   relayName,
 		Tunnel:      m.tunName,
 		TunnelIP:    tunIP,
 		MTU:         tunnelMTU,
@@ -637,8 +858,14 @@ func (m *clientManager) status() clientStatusJSON {
 		TotalTxMbps: totalTx,
 		TotalRxMbps: totalRx,
 		Reassembler: m.reassembler.stats(),
+		Switching:   switching,
+		SwitchError: switchErr,
 		Links:       linksOut,
 	}
+	if m.events != nil {
+		out.Events = m.events.snapshot()
+	}
+	return out
 }
 
 func (m *clientManager) startControlServer(addr string) (*http.Server, error) {
@@ -724,6 +951,58 @@ func (m *clientManager) startControlServer(addr string) (*http.Server, error) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]string{"ok": "resumed", "name": name})
+	})
+	mux.HandleFunc("/relay", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		query := r.URL.Query()
+		req := relaySwitchRequest{
+			Name:   strings.TrimSpace(query.Get("name")),
+			Server: strings.TrimSpace(query.Get("server")),
+			Pin:    strings.TrimSpace(query.Get("pin")),
+			Token:  strings.TrimSpace(query.Get("token")),
+			Config: strings.TrimSpace(query.Get("config")),
+		}
+		// The menu bar app posts the resolved relay as JSON so the token never
+		// appears in a URL or in any log line.
+		if body, err := io.ReadAll(io.LimitReader(r.Body, 8192)); err == nil && len(body) > 0 {
+			var posted relaySwitchRequest
+			if json.Unmarshal(body, &posted) == nil {
+				if posted.Name != "" {
+					req.Name = posted.Name
+				}
+				if posted.Server != "" {
+					req.Server = posted.Server
+				}
+				if posted.Pin != "" {
+					req.Pin = posted.Pin
+				}
+				if posted.Token != "" {
+					req.Token = posted.Token
+				}
+				if posted.Config != "" {
+					req.Config = posted.Config
+				}
+			}
+		}
+
+		var err error
+		if req.Server != "" && req.Pin != "" {
+			err = m.switchRelay(req.Server, req.Pin, req.Name, req.Token)
+		} else if req.Name != "" {
+			err = m.switchRelayByName(req.Name, req.Config)
+		} else {
+			http.Error(w, "name or server+pin are required", http.StatusBadRequest)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"ok": "switching", "name": req.Name})
 	})
 	mux.HandleFunc("/stop", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

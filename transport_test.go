@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -355,6 +357,67 @@ func TestStandbyLinkExcludedFromScheduling(t *testing.T) {
 	}
 	if len(standby.txCh) != 1 {
 		t.Fatalf("expected activated standby to receive traffic, got %d", len(standby.txCh))
+	}
+}
+
+func TestSwitchRelayResolvesTokenFromConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := generateCert(dir+"/relay.crt", dir+"/relay.key"); err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := tls.LoadX509KeyPair(dir+"/relay.crt", dir+"/relay.key")
+	pin := fmt.Sprintf("%x", sha256.Sum256(cert.Certificate[0]))
+
+	cfgPath := dir + "/relays.json"
+	cfg := relayConfig{Selected: "auto", Relays: []relayEntry{
+		{Name: "Old", Server: "127.0.0.1:1", Pin: pin, Token: "old-relay-token-value"},
+		{Name: "New", Server: "127.0.0.1:2", Pin: pin, Token: "new-relay-token-value"},
+	}}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := &clientManager{
+		ctx:       ctx,
+		serverStr: "127.0.0.1:1",
+		relayName: "Old",
+		token:     "old-relay-token-value",
+		remote:    &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+		pool:      newLinkPool(),
+		links:     map[string]*managedLink{},
+		usedID:    map[byte]bool{},
+		events:    &eventLog{},
+	}
+
+	if err := mgr.switchRelayByName("New", cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr.mu.Lock()
+	server, name, token := mgr.serverStr, mgr.relayName, mgr.token
+	mgr.mu.Unlock()
+	if server != "127.0.0.1:2" || name != "New" {
+		t.Fatalf("relay not switched: server=%s name=%s", server, name)
+	}
+	if token != "new-relay-token-value" {
+		t.Fatalf("token not switched to target relay: %q", token)
+	}
+
+	mgr.switchMu.Lock()
+	switching := mgr.switching
+	mgr.switchMu.Unlock()
+	if !switching {
+		t.Fatal("expected switch in progress")
+	}
+
+	if err := mgr.switchRelayByName("Missing", cfgPath); err == nil {
+		t.Fatal("expected unknown relay to fail")
 	}
 }
 
