@@ -32,6 +32,27 @@ Then click **`⚪ 🚀`** in the menu bar → **`🟢 Turn ON (Combine All)`**.
 - **Automatic everything:** picks your fastest healthy VPS, joins Wi-Fi / Alfa / iPhone / Android / Ethernet as you plug them in, prunes unplugged USBs, and recovers tunnel IP after Mac sleep.
 - **Security:** `relays.json` is gitignored (`chmod 600`). Every relay requires a pinned TLS cert + shared `SPEEDBOND_TOKEN`.
 
+## 🧠 How bonding, failover, and the relay fit together
+
+```text
+Mac / Pi client
+  ├── Wi-Fi ─────── QUIC link 0 ─┐
+  ├── Android USB ─ QUIC link 1 ─┼── Remote relay / VPS ── Internet
+  └── iPhone USB ── QUIC link 2 ─┘
+```
+
+- **Local links:** every Wi-Fi, Ethernet, or phone interface opens its own QUIC connection to the same relay. Each connection is bound to that physical interface.
+- **Bundling:** the client adds a sequence number to every tunnel packet. Its scheduler spreads flows across active links, prefers low effective RTT, and spills queued traffic away from congested links. The relay uses the sequence numbers to reassemble traffic before forwarding it.
+- **Failsafe:** when a link fails, its QUIC connection leaves the pool and traffic continues through the remaining links. The link manager reconnects it independently. If every link fails, the tunnel stays down until one reconnects.
+- **Remote relay / VPS:** the relay is the remote packet-reassembly point and stable public IP. It terminates the encrypted links, forwards traffic to the internet, and sends return traffic back over the healthy links.
+- **Why a local router is insufficient:** Wi-Fi and each phone normally have different public source IPs. Internet servers cannot reassemble one connection arriving from several unrelated IPs, so true packet bonding needs a cooperative remote endpoint.
+
+### Fastest Only (No Fallback)
+
+`🔧 More ▸ ⚡ Fastest Only (No Fallback)` keeps exactly one tunnel link active: the lowest effective-RTT healthy link. It pauses every other link and deliberately does **not** switch when that selected link fails. Turn the mode off to resume all links.
+
+This mode disables bundling and automatic failover, but it still uses the relay/VPS and still gives the selected connection one stable VPN exit IP. For ordinary direct internet using only the fastest local WAN and no VPS, turn Open Speedify off and use normal macOS routing or a multi-WAN router.
+
 ## 🌍 Add More Servers (Human or AI Agent)
 
 No app rebuild needed — `SpeedbondBar` reads `relays.json` live every 1.5s.

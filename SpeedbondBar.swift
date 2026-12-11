@@ -89,6 +89,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastAlfaHeal: Date = .distantPast
     private var lastPhoneHeal: Date = .distantPast
 
+    // Strict fastest-only mode: keep exactly one link active and never fail over.
+    private let fastestOnlyKey = "speedbond.fastestOnly"
+    private let fastestLinkKey = "speedbond.fastestLink"
+    private let fastestPausedKey = "speedbond.fastestPausedLinks"
+    private var fastestOnly: Bool {
+        get { UserDefaults.standard.bool(forKey: fastestOnlyKey) }
+        set { UserDefaults.standard.set(newValue, forKey: fastestOnlyKey) }
+    }
+    private var fastestLinkName: String? {
+        get { UserDefaults.standard.string(forKey: fastestLinkKey) }
+        set { UserDefaults.standard.set(newValue, forKey: fastestLinkKey) }
+    }
+    private var fastestPausedLinks: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: fastestPausedKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: fastestPausedKey) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.menu = menu
@@ -287,7 +304,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if let al = alfaLink, al.state != "UP" && !al.paused {
                 self.postControlSync("/links/remove?name=alfa")
             }
+
+            self.applyFastestOnly(status: st)
         }
+    }
+
+    private func fastestScore(_ link: LinkStatus) -> Double {
+        let rtt = max(link.rtt_ms, 1.0)
+        return rtt * (1.0 + max(link.loss_pct, 0.0) / 15.0)
+    }
+
+    private func applyFastestOnly(status st: ClientStatus) {
+        guard fastestOnly else { return }
+
+        var selectedName: String
+        if let currentName = fastestLinkName {
+            // Strict mode: a missing, paused, or failed selected link never triggers fallback.
+            // Every other link is still paused below, so the tunnel stays down instead.
+            selectedName = currentName
+
+            // Re-select only while the current link is healthy and another is materially better.
+            if let current = st.links.first(where: { $0.name == currentName }),
+               current.state == "UP", !current.paused,
+               let best = st.links
+                .filter({ $0.state == "UP" && !$0.paused && $0.rtt_ms > 0 })
+                .min(by: { fastestScore($0) < fastestScore($1) }),
+               best.name != currentName,
+               fastestScore(best) < fastestScore(current) * 0.8 {
+                selectedName = best.name
+                fastestLinkName = best.name
+            }
+        } else {
+            guard let best = st.links
+                .filter({ $0.state == "UP" && !$0.paused && $0.rtt_ms > 0 })
+                .min(by: { fastestScore($0) < fastestScore($1) }) else { return }
+            fastestLinkName = best.name
+            selectedName = best.name
+        }
+
+        var paused = fastestPausedLinks
+        for link in st.links where link.name != selectedName && !link.paused {
+            let name = link.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? link.name
+            self.postControlSync("/links/pause?name=\(name)")
+            paused.insert(link.name)
+        }
+        fastestPausedLinks = paused
     }
 
     // MARK: - Minimal Emoji-First UI
@@ -423,6 +484,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let info = NSMenuItem(title: "🌐 \(st.tunnel) (\(st.tunnel_ip)) · \(st.server)", action: nil, keyEquivalent: "")
             info.isEnabled = false
             more.addItem(info)
+            let fastestItem = NSMenuItem(title: "⚡ Fastest Only (No Fallback)",
+                                         action: #selector(toggleFastestOnly(_:)), keyEquivalent: "")
+            fastestItem.target = self
+            fastestItem.state = fastestOnly ? .on : .off
+            more.addItem(fastestItem)
+            if fastestOnly {
+                let selected = fastestLinkName.map { friendlyLabel($0) } ?? "selecting…"
+                let detail = NSMenuItem(title: "   Using \(selected)", action: nil, keyEquivalent: "")
+                detail.isEnabled = false
+                more.addItem(detail)
+            }
+            more.addItem(.separator())
             for link in st.links {
                 let act = link.paused ? "▶ Resume" : "⏸ Pause"
                 let item = NSMenuItem(title: "\(act) \(friendlyLabel(link.name))",
@@ -528,6 +601,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.busyText = nil
                     self.proofLines = []
                     self.lastNote = nil
+                    // The client and its managed links are gone; select afresh on next start.
+                    self.fastestLinkName = nil
+                    self.fastestPausedLinks = []
                     self.poll()
                 }
             }
@@ -690,6 +766,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let action = pair[1]
         postControl("/links/\(action)?name=\(name)") { [weak self] _ in
             DispatchQueue.main.async { self?.poll() }
+        }
+    }
+
+    @objc private func toggleFastestOnly(_ sender: NSMenuItem) {
+        let enable = !fastestOnly
+        fastestOnly = enable
+
+        if enable {
+            setNote("Fastest only ON · no fallback")
+            render()
+            guard let st = currentStatus else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.applyFastestOnly(status: st)
+                DispatchQueue.main.async { self.poll() }
+            }
+            return
+        }
+
+        let names = fastestPausedLinks
+        fastestLinkName = nil
+        fastestPausedLinks = []
+        setNote("Fastest only OFF · links resumed")
+        render()
+        DispatchQueue.global(qos: .userInitiated).async {
+            for name in names {
+                let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+                self.postControlSync("/links/resume?name=\(encoded)")
+            }
+            DispatchQueue.main.async { self.poll() }
         }
     }
 

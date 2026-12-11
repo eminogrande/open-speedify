@@ -4,7 +4,13 @@ All notable changes to this project are documented here. Dates use ISO format.
 
 ## [Unreleased]
 
+### Added
+
+- **Fastest Only (No Fallback) mode (`SpeedbondBar.swift`):** `🔧 More ▸ ⚡ Fastest Only (No Fallback)` selects the healthy link with the lowest loss-adjusted RTT, pauses every other link, and deliberately refuses automatic fallback if the selected link fails. Selection persists across polling, uses a 20% improvement threshold to avoid flapping, resumes only links paused by the mode when disabled, and resets selection after Turn OFF. The mode still uses the remote relay and does not become direct internet routing.
+
 ### Documentation
+
+- Added a full bonding architecture explanation to `README.md`: local QUIC links, sequence-number bundling, scheduler behavior, link failover, relay/VPS responsibilities, why local routers cannot replace the relay, and the exact semantics of Fastest Only mode.
 
 - Added `docs/raspberry-pi-gateway.md`, a reference design for running the Linux client on a Raspberry Pi 5 as an always-on local gateway with the Mac connected over static Ethernet. It covers ARM64 installation, systemd, per-link routes, IPv4 forwarding, LAN-to-tunnel NAT, MSS clamping, Android/iPhone USB notes, verification, and operational limitations.
 - Added `speedbond-client.service.example` for a systemd-managed Linux client using a root-only environment file.
