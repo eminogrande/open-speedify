@@ -4,6 +4,8 @@ All notable changes to this project are documented here. Dates use ISO format.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-12
+
 ### Added
 
 - **Live relay switching (`client.go`, `pick.go`, `SpeedbondBar.swift`):** `🔧 More ▸ 🌍 Server` now moves every managed link to the chosen relay through `POST /relay` without restarting the client or dropping the tunnel. The menu bar app resolves relay, pin, and token in the user session and posts them as JSON, because the root-owned client cannot read the login Keychain and would otherwise reuse the previous relay's token and reconnect forever. `auto` probes every relay and switches to the fastest healthy one. The Alfa UDP bridge is re-pointed after each switch.

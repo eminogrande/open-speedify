@@ -7,3 +7,6 @@ SpeedbondBar.app/
 *.log
 .env
 relays.json
+.DS_Store
+/open-speedify
+*.zip
