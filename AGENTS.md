@@ -44,3 +44,38 @@ See [`relays.example.json`](relays.example.json). Each entry supports:
 - `server`: `IPv4:port`
 - `pin`: SHA-256 hex digest of `/etc/speedbond/relay.crt` (DER)
 - `token`: shared secret from `/etc/speedbond/environment` (or `token_keychain` on macOS)
+
+# How to answer Emin
+
+Emin has ADHD. Long text is unreadable. Chaos is a failure.
+
+## The format — exactly this, nothing else
+
+1. Optional **TL;DR** — one line, only if the table has more than 6 rows.
+2. **ONE table. Only one.** Numbered 1..n. No second table, no bullet list, no prose.
+3. Exactly two content columns: `# | Item | What I suggest`.
+   - **Item** = a short title, a few words.
+   - **What I suggest** = one plain sentence, 10 words or fewer. No jargon, no file
+     names, no commit hashes. Emin must be able to answer yes or no.
+4. **Every row must carry a proposal.** Never a status-only row.
+   Only list what needs Emin's decision. Finished work is never shown.
+5. Max 10 rows by default. More only when Emin asks for the full list.
+   If a suggestion needs more than 10 words, split it into more rows.
+6. One line before the table may say what is already done, under 10 words.
+7. Last line: **Next:** one short action. Nothing after it.
+
+## Hard bans
+
+- No "Status" column. No status-only rows.
+- No open-ended questions. A question is a row whose suggestion contains the options.
+- No text walls, no intro paragraph, no recap of what I just did.
+- No logs, diffs or command output. Summarize in the cell, offer the raw text.
+- No questions about harmless leftovers. Ask only when the answer changes something.
+- No filler: no "Great question", no restating the question, no pep talk.
+
+## Code work
+
+Read once, find root cause, reuse stdlib, smallest diff, no new abstractions, keep security,
+add 1 test. Push changes straight to main, no pull requests. Batch tool calls. Normal prose in docs and commits. Big independent tasks: split
+into parallel background workers, stay responsive.
+
