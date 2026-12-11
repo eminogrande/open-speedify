@@ -1,6 +1,6 @@
 # 🚀 Open Speedify (`speedbond`)
 
-Open-source, self-hosted **multi-link QUIC bonding VPN** for macOS + Linux VPS.
+Open-source, self-hosted **multi-link QUIC bonding VPN** for macOS and Linux clients with a Linux relay.
 Combine **Mac Wi-Fi, Alfa USB Wi-Fi, iPhone USB, Android USB, and Ethernet** into one encrypted VPN with one stable IP — faster speeds + drop-resistant calls.
 
 ```text
@@ -69,6 +69,14 @@ SPEEDBOND_RELAY="🇩🇪 Germany" ./start-bond.sh             # Pin a specific 
 ./speedbond bench -seconds 8 -streams 3                  # Solo vs. combined speed proof
 go test -count=1 -race ./...                             # Automated race-detector tests
 ```
+
+### Raspberry Pi / Linux gateway
+
+A Raspberry Pi 5 can run the Open Speedify client as an always-on local gateway. Connect the Mac to the Pi over Ethernet, then attach Wi-Fi and USB-tethered phones to the Pi as WAN links.
+
+The Pi remains a **local endpoint**, so true bonding still requires a remote relay/VPS. A local GL.iNet router has the same limitation: it can do multi-WAN failover, policy routing, and WireGuard, but not remote packet reassembly.
+
+See [`docs/raspberry-pi-gateway.md`](docs/raspberry-pi-gateway.md) for the reference architecture, installation, static Ethernet setup, forwarding/NAT rules, systemd service, phone notes, verification, and limitations. The complete Pi gateway layout is documented but has not yet been validated end to end on physical hardware.
 
 ### Manual VPS Setup (without `deploy-relay.sh`)
 ```bash

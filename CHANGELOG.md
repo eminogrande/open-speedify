@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. Dates use ISO format.
 
+## [Unreleased]
+
+### Documentation
+
+- Added `docs/raspberry-pi-gateway.md`, a reference design for running the Linux client on a Raspberry Pi 5 as an always-on local gateway with the Mac connected over static Ethernet. It covers ARM64 installation, systemd, per-link routes, IPv4 forwarding, LAN-to-tunnel NAT, MSS clamping, Android/iPhone USB notes, verification, and operational limitations.
+- Added `speedbond-client.service.example` for a systemd-managed Linux client using a root-only environment file.
+- Clarified in `README.md` that a Pi or GL.iNet router next to the client can provide local gateway/failover functions but cannot replace the remote relay required for true packet bonding.
+
+### Known limitation
+
+- The complete Raspberry Pi gateway topology is documented but has not yet been validated end to end on physical hardware. The Linux client and TUN routing paths are implemented; phone interface behavior and firewall integration still require a real-device test.
+
 ## [0.5.2] - 2026-12-08
 
 ### Fixed

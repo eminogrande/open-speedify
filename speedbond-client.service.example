@@ -1,0 +1,15 @@
+[Unit]
+Description=Open Speedify bonding client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/speedbond/client.env
+ExecStart=/usr/local/sbin/speedbond client -server ${SPEEDBOND_SERVER} -relay-name ${SPEEDBOND_RELAY_NAME} -links ${SPEEDBOND_LINKS} -pin ${SPEEDBOND_PIN}
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
