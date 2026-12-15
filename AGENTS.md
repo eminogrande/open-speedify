@@ -37,6 +37,10 @@ Given a VPS SSH target (e.g., `root@203.0.113.10`) and friendly label (e.g., `"�
    - `⚡ Auto (Fastest)` automatically tests all servers in `relays.json` and connects to the lowest-RTT healthy server on Turn ON.
    - Users can also manually pin any server in `🔧 More ▸ 🌍 Server` (toggle OFF → ON to switch active sessions).
 
+## Native Linux Client & TUI (`speedbond`)
+
+For setting up the native Linux client, `speedbond` interactive TUI, multi-Wi-Fi (Alfa + laptop Wi-Fi) and USB phone tethering on Debian/Ubuntu/Linux, follow **[`skills/open-speedify-linux/SKILL.md`](skills/open-speedify-linux/SKILL.md)**.
+
 ## Manual `relays.json` Format
 
 See [`relays.example.json`](relays.example.json). Each entry supports:
