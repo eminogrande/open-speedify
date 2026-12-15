@@ -72,7 +72,7 @@ No app rebuild needed — `SpeedbondBar` reads `relays.json` live every 1.5s.
 
 - **Switch server in menu bar:** `🔧 More ▸ 🌍 Server` → `⚡ Auto (Fastest)` or pin any VPS. Switching is live: every link moves to the new relay without restarting the client or dropping the tunnel.
 - **Troubleshooting:** `🔧 More ▸ 📜 Recent Events` shows the last connection events (connect failures, reconnects, relay switches) and `🔧 More ▸ 📂 Open Log File` opens the full append-only log.
-- **Using an AI agent?** Point your agent to **[`AGENTS.md`](AGENTS.md)** with your new VPS IP — it deploys, checks ports, updates `relays.json`, and verifies `./speedbond pick` automatically.
+- **Using an AI agent?** Point your agent to **[`AGENTS.md`](AGENTS.md)** with your new VPS IP — it deploys, checks ports, updates `relays.json`, and verifies `./speedbond pick` automatically. For native Linux client + TUI setup, see **[`skills/open-speedify-linux/SKILL.md`](skills/open-speedify-linux/SKILL.md)**.
 
 ## 📊 Proven Results
 
