@@ -4,6 +4,17 @@ All notable changes to this project are documented here. Dates use ISO format.
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-01
+
+### Added
+
+- **One-line installer (`install.sh`):** `install.sh relay` turns a fresh Ubuntu/Debian VPS into a relay (release binary, cert, token, systemd unit, UDP 443 → 4545 fallback, ufw, sysctl) and prints one join code. `install.sh` with no argument installs the client binary, the TUI and a `speedbond` launcher into `/usr/local`, with a Go build fallback when no release asset matches. `PREFIX` and `SPEEDBOND_FROM_SOURCE` override the install root and the download path.
+- **`speedbond join <code>` (`join.go`):** decodes `speedbond:<base64url(server|pin|token)>`, validates server, pin and token, replaces the same server in `relays.json`, and writes the file at mode `0600`. Flags may come before or after the code.
+
+### Fixed
+
+- **Linux test run (`transport_test.go`):** the QUIC transport tests hardcoded the macOS loopback name `lo0` and failed on Linux; they now bind `lo` on Linux and `lo0` on macOS.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added
