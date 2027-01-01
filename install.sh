@@ -34,7 +34,12 @@ done
 
 SUDO=""
 if [[ "$(id -u)" -ne 0 ]]; then
-  if command -v sudo >/dev/null 2>&1; then SUDO="sudo"; else
+  mkdir -p "$PREFIX/bin" "$PREFIX/libexec" "$PREFIX/sbin" 2>/dev/null || true
+  if [[ -w "$PREFIX" ]]; then
+    SUDO=""
+  elif command -v sudo >/dev/null 2>&1; then
+    SUDO="sudo"
+  else
     echo "Need root (or sudo) to install into $PREFIX." >&2; exit 1
   fi
 fi

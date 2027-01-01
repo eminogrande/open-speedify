@@ -7,6 +7,7 @@ All notable changes to this project are documented here. Dates use ISO format.
 ### Fixed
 
 - **Relay reinstall keeps its UDP port (`install.sh`):** a reinstall no longer moves an already-running speedbond relay from 4545 to 443 just because 443 is free. `deploy-relay.sh` now calls the same `install.sh relay` path, so it no longer needs a local Go toolchain.
+- **User-local client install (`install.sh`):** if `PREFIX` is writable, the client installer no longer insists on sudo. That lets a laptop install into `~/.local` without a password prompt.
 
 ## [0.7.0] - 2027-01-01
 
