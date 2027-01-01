@@ -9,11 +9,20 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
 )
+
+// testLoopbackIface returns the platform loopback name used to bind test links.
+func testLoopbackIface() string {
+	if runtime.GOOS == "darwin" {
+		return "lo0"
+	}
+	return "lo"
+}
 
 func TestTwoQUICLinksAndFailover(t *testing.T) {
 	dir := t.TempDir()
@@ -84,7 +93,7 @@ func TestTwoQUICLinksAndFailover(t *testing.T) {
 	defer clientReassembler.close()
 	session, _ := newSession()
 	for id := byte(0); id < 2; id++ {
-		link, _, err := dialClientLink(ctx, listener.Addr().(*net.UDPAddr), clientTLSConfig, token, session, id, "lo0")
+		link, _, err := dialClientLink(ctx, listener.Addr().(*net.UDPAddr), clientTLSConfig, token, session, id, testLoopbackIface())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +198,7 @@ func TestRelaySharedSessionReassemblyAndBridge(t *testing.T) {
 
 	session, _ := newSession()
 	pool := newLinkPool()
-	link0, ip0, err := dialClientLink(ctx, listener.Addr().(*net.UDPAddr), clientTLSConfig, token, session, 0, "lo0")
+	link0, ip0, err := dialClientLink(ctx, listener.Addr().(*net.UDPAddr), clientTLSConfig, token, session, 0, testLoopbackIface())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +278,7 @@ func TestRelayLinkModeControl(t *testing.T) {
 	remote := listener.Addr().(*net.UDPAddr)
 	links := make([]*bondLink, 0, 2)
 	for id := byte(0); id < 2; id++ {
-		link, _, err := dialClientLinkSpec(ctx, remote, clientTLSConfig, "link-mode-control-secret", session, id, linkSpec{Name: "lo0", Interface: "lo0"})
+		link, _, err := dialClientLinkSpec(ctx, remote, clientTLSConfig, "link-mode-control-secret", session, id, linkSpec{Name: "lo0", Interface: testLoopbackIface()})
 		if err != nil {
 			t.Fatal(err)
 		}

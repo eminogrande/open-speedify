@@ -56,6 +56,8 @@ func main() {
 		err = runProbe(ctx, os.Args[2:])
 	case "pick":
 		err = runPick(ctx, os.Args[2:])
+	case "join":
+		err = runJoin(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -76,6 +78,7 @@ func usage() {
   speedbond status [-json]
   speedbond ctl <add|remove|pause|resume|standby|stop> [arg]
   speedbond pick [-config relays.json] [-prefer NAME] [-json]
+  speedbond join <code> [-config relays.json]
   speedbond bench [-url URL] [-streams 4] [-seconds 8]
 `)
 }

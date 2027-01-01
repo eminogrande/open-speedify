@@ -13,7 +13,25 @@ macOS (utun) ──┼── 📱 iPhone USB (enX) ─────────�
 
 ## ⚡ Quick Start (2 Commands)
 
-Requires **Go 1.24+**, **Xcode CLT** (`xcode-select --install`) on macOS, and any **Ubuntu/Debian KVM VPS**.
+Requires any **Ubuntu/Debian KVM VPS** and a Linux or macOS laptop. No Go toolchain.
+
+```bash
+# 1. On the VPS: become a relay and print one join code
+curl -fsSL https://raw.githubusercontent.com/eminogrande/open-speedify/main/install.sh | bash -s -- relay
+
+# 2. On the laptop: install the client, then paste that code
+curl -fsSL https://raw.githubusercontent.com/eminogrande/open-speedify/main/install.sh | bash
+speedbond join <code>
+speedbond            # TUI: press [s] to bond every link
+```
+
+The relay keeps UDP `:443` when free and falls back to `:4545` when another service owns it.
+Open that UDP port in your cloud provider's firewall (Hetzner, Vultr, AWS, Oracle) — the script can only open `ufw`.
+Add more VPSes the same way; `speedbond pick` shows which is fastest.
+
+### From source (macOS menu bar app or development)
+
+Requires **Go 1.24+** and **Xcode CLT** (`xcode-select --install`) on macOS.
 
 ```bash
 git clone https://github.com/eminogrande/open-speedify.git
