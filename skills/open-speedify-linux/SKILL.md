@@ -31,15 +31,17 @@ self-hosted VPS relay.
 
 ## 1. Install the Linux client binary
 
-Install `/usr/local/libexec/speedbond-bin` from the latest GitHub release (or build
-from source with Go 1.24+):
+One command installs the release binary, TUI, and `speedbond` launcher:
 
 ```sh
-sudo mkdir -p /usr/local/libexec /etc/speedbond
-sudo curl -fL -o /usr/local/libexec/speedbond-bin \
-  https://github.com/eminogrande/open-speedify/releases/latest/download/speedbond-linux-amd64
-sudo chmod 755 /usr/local/libexec/speedbond-bin
-/usr/local/libexec/speedbond-bin interfaces
+curl -fsSL https://raw.githubusercontent.com/eminogrande/open-speedify/main/install.sh | bash
+speedbond join '<code printed by the relay>'
+```
+
+The binary lands in `/usr/local/libexec/speedbond`. Confirm it runs:
+
+```sh
+/usr/local/libexec/speedbond interfaces
 ```
 
 Verify kernel USB phone tethering modules are present (no extra driver install
@@ -77,11 +79,12 @@ Install a zero-dependency Python 3 (`curses`) wrapper at `/usr/local/bin/speedbo
 
 ## 3. Configure VPS relay (`relays.json`)
 
-Copy an existing `relays.json` to `/etc/speedbond/relays.json` (`chmod 600`), press
+Paste the relay join code, copy an existing `relays.json` (`chmod 600`), press
 `[c]` inside `speedbond`, or deploy a new VPS:
 
 ```sh
-speedbond deploy root@YOUR_VPS_IP "Label"
+speedbond join '<code>'
+./deploy-relay.sh root@YOUR_VPS_IP "Label"
 ```
 
 Format:

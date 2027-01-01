@@ -12,14 +12,11 @@ Instructions for any AI agent adding a new VPS relay to an existing Open Speedif
 
 Given a VPS SSH target (e.g., `root@203.0.113.10`) and friendly label (e.g., `"🇰🇪 Nairobi"`):
 
-1. Ensure the local `speedbond` binary exists:
-   ```bash
-   [[ -x ./speedbond ]] || go build -o speedbond .
-   ```
-2. Deploy the relay and auto-register it in local `relays.json`:
+1. Deploy the relay and auto-register it in local `relays.json` (no Go needed):
    ```bash
    ./deploy-relay.sh root@203.0.113.10 "🇰🇪 Nairobi"
    ```
+   Or on the VPS itself: `curl -fsSL https://raw.githubusercontent.com/eminogrande/open-speedify/main/install.sh | bash -s -- relay`, then `speedbond join <code>` on the client.
    - Custom SSH key / avoid `Too many authentication failures` with `ssh-agent`:
      ```bash
      SSH_OPTS="-i ~/.ssh/my_key -o IdentitiesOnly=yes" ./deploy-relay.sh root@203.0.113.10 "🇰🇪 Nairobi"
@@ -28,12 +25,12 @@ Given a VPS SSH target (e.g., `root@203.0.113.10`) and friendly label (e.g., `"�
      ```bash
      ./deploy-relay.sh root@203.0.113.10 "🇰🇪 Nairobi" 4545
      ```
-3. Verify reachability and compare latency across all configured servers:
+2. Verify reachability and compare latency across all configured servers:
    ```bash
    ./speedbond pick
    ```
    - If the new server shows `FAIL` (`context deadline exceeded`) while `systemctl status speedbond-relay` is `active`, check the **cloud provider firewall / security group** (Hetzner Cloud Firewall, Vultr Firewall, AWS Security Group, Oracle Ingress Rules) and allow inbound **UDP 443** (or **UDP 4545**).
-4. Confirm in `SpeedbondBar` (`🔧 More ▸ 🌍 Server`):
+3. Confirm in `SpeedbondBar` (`🔧 More ▸ 🌍 Server`):
    - `⚡ Auto (Fastest)` automatically tests all servers in `relays.json` and connects to the lowest-RTT healthy server on Turn ON.
    - Users can also manually pin any server in `🔧 More ▸ 🌍 Server` (toggle OFF → ON to switch active sessions).
 

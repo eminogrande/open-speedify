@@ -132,7 +132,16 @@ install_relay() {
   fetch_binary "$TMP_DIR/speedbond"
 
   if [[ -z "$PORT" ]]; then
-    if ss -ulnp 2>/dev/null | grep -qE ":443\b" && ! ss -ulnp 2>/dev/null | grep -qE ":443\b.*speedbond"; then
+    # Keep an already-running speedbond relay on its current UDP port so a
+    # reinstall cannot silently move it from 4545 to 443.
+    local existing=""
+    existing="$(ss -ulnp 2>/dev/null | awk '/users:\(\("speedbond"/ {
+      n = split($4, a, ":"); print a[n]; exit
+    }')"
+    if [[ -n "$existing" ]]; then
+      PORT="$existing"
+      echo "==> Keeping existing speedbond relay on UDP :${PORT}."
+    elif ss -ulnp 2>/dev/null | grep -qE ":443\b"; then
       PORT=4545
       echo "==> UDP :443 already in use — using UDP :4545."
     else
@@ -141,8 +150,8 @@ install_relay() {
   fi
 
   echo "==> Installing relay binary and systemd service on UDP :${PORT}..."
-  $SUDO install -m 755 "$TMP_DIR/speedbond" "$PREFIX/sbin/speedbond"
   $SUDO mkdir -p "$PREFIX/sbin" /etc/speedbond
+  $SUDO install -m 755 "$TMP_DIR/speedbond" "$PREFIX/sbin/speedbond"
 
   if [[ ! -f /etc/speedbond/relay.crt || ! -f /etc/speedbond/relay.key ]]; then
     $SUDO "$PREFIX/sbin/speedbond" cert -cert /etc/speedbond/relay.crt -key /etc/speedbond/relay.key >/dev/null
